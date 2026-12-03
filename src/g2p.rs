@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use misaki_rs::{G2P, Language};
 
 use crate::error::{CadenziaError, Result};
+use crate::oov::EnglishOovFallback;
 
 /// English dialect used for phonemization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -42,12 +43,19 @@ pub struct MisakiPhonemizer {
 }
 
 impl MisakiPhonemizer {
-    /// Initializes both US and GB English pure-Rust G2P engines.
+    /// Initializes both US and GB English pure-Rust G2P engines with
+    /// pure-Rust OOV letter-to-sound fallbacks.
     #[must_use]
     pub fn new() -> Self {
         Self {
-            en_us: G2P::new(Language::EnglishUS),
-            en_gb: G2P::new(Language::EnglishGB),
+            en_us: G2P::with_fallback(
+                Language::EnglishUS,
+                Some(Box::new(EnglishOovFallback::new(Dialect::EnUs))),
+            ),
+            en_gb: G2P::with_fallback(
+                Language::EnglishGB,
+                Some(Box::new(EnglishOovFallback::new(Dialect::EnGb))),
+            ),
             ipa_overrides: HashMap::new(),
         }
     }
@@ -137,5 +145,28 @@ mod tests {
         assert!(!phonemes.is_empty());
         let tokens = phonemes_to_tokens(&phonemes);
         assert!(!tokens.is_empty());
+    }
+
+    #[test]
+    fn oov_words_resolve_without_unknown_markers() {
+        let g2p = MisakiPhonemizer::new();
+        let text = "Cadenzia uses PostgreSQL, kubectl, and eBook tools with zero GPL dependencies.";
+        let phonemes = g2p.phonemize(text, Dialect::EnUs).unwrap();
+        assert!(
+            !phonemes.contains('❓'),
+            "unexpected unknown marker in '{phonemes}'"
+        );
+        let tokens = phonemes_to_tokens(&phonemes);
+        assert!(tokens.len() > 30);
+
+        let cadenzia = g2p.phonemize("Cadenzia", Dialect::EnUs).unwrap();
+        assert!(!cadenzia.contains('❓'));
+        assert!(cadenzia.contains('k') && cadenzia.contains('ɛ'));
+
+        let gpl = g2p.phonemize("GPL", Dialect::EnUs).unwrap();
+        assert!(!gpl.contains('❓') && !gpl.is_empty());
+
+        let oov_acronym = g2p.phonemize("ZQW", Dialect::EnUs).unwrap();
+        assert!(!oov_acronym.contains('❓') && oov_acronym.contains("dˈʌbᵊlju"));
     }
 }

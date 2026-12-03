@@ -6,7 +6,7 @@ Cadenzia provides an ergonomic single-crate Rust API for local neural speech syn
 
 ## Features
 
-- **MIT-licensed pure-Rust frontend:** Text normalization, prosody-aware paragraph/sentence/clause chunking, and English G2P powered by [`misaki-rs`](https://crates.io/crates/misaki-rs) with `espeak` disabled (`default-features = false`).
+- **MIT-licensed pure-Rust frontend:** Text normalization, prosody-aware paragraph/sentence/clause chunking, English G2P powered by [`misaki-rs`](https://crates.io/crates/misaki-rs) (`default-features = false`, zero `espeak-ng`), and a pure-Rust out-of-vocabulary (OOV) letter-to-sound fallback so unknown names, camelCase identifiers, and acronyms never drop silently.
 - **Tunable voice parameters:** Blend multiple speaker style embeddings, adjust native speaking rate (`speed`), tune clause/sentence/paragraph breathing room (`pause_scale`), add pronunciation/IPA overrides, and normalize RMS loudness with soft-peak limiting.
 - **One-shot & streaming API:** Generate complete `AudioBuffer` PCM (`Vec<f32>` at 24 kHz) or iterate lazily over `AudioChunk`s for low time-to-first-audio playback.
 - **Swappable acoustic backend:** Ships with an `ort` (ONNX Runtime) Kokoro v1.0 backend (`kokoro-v1.0.int8.onnx`), behind the `AcousticBackend` trait so custom PyTorch-exported ONNX checkpoints or pure-Rust backends plug in cleanly later.
