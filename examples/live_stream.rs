@@ -467,7 +467,17 @@ struct SinkState;
 struct ReplState;
 
 #[cfg(not(feature = "playback"))]
-const fn init_sink(_no_audio: bool) -> SinkState {
+fn warn_no_playback_feature(no_audio: bool) {
+    if !no_audio {
+        eprintln!(
+            "Note: built without the 'playback' Cargo feature (running headless; no audio output).\nRebuild with `--features playback` to hear audio:\n  cargo run --release --features playback --example live_stream"
+        );
+    }
+}
+
+#[cfg(not(feature = "playback"))]
+fn init_sink(no_audio: bool) -> SinkState {
+    warn_no_playback_feature(no_audio);
     SinkState
 }
 
@@ -478,7 +488,8 @@ const fn enqueue_sink(_sink: &mut SinkState, _chunk: &cadenzia::AudioChunk) {}
 const fn finish_sink(_sink: &SinkState) {}
 
 #[cfg(not(feature = "playback"))]
-const fn init_repl(_no_audio: bool) -> ReplState {
+fn init_repl(no_audio: bool) -> ReplState {
+    warn_no_playback_feature(no_audio);
     ReplState
 }
 
