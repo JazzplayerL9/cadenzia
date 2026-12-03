@@ -36,6 +36,8 @@ pub mod engine;
 pub mod error;
 pub mod g2p;
 pub mod oov;
+#[cfg(feature = "playback")]
+pub mod playback;
 pub mod text;
 pub mod vocab;
 pub mod voice;
@@ -48,5 +50,7 @@ pub use engine::{SynthesisStream, TtsEngine, TtsEngineBuilder};
 pub use error::{CadenziaError, Result};
 pub use g2p::{Dialect, MisakiPhonemizer, Phonemizer};
 pub use oov::EnglishOovFallback;
+#[cfg(feature = "playback")]
+pub use playback::AudioPlayer;
 pub use text::{DefaultNormalizer, PauseKind, TextChunk, TextNormalizer};
 pub use voice::{STYLE_DIM, VoiceData, VoiceParams, VoiceStore};

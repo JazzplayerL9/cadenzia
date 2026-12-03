@@ -14,6 +14,7 @@ default = ["backend-ort", "wav"]
 backend-ort = ["dep:ort"]
 wav = ["dep:hound"]
 download = ["dep:ureq", "dep:sha2", "dep:dirs"]
+playback = ["dep:rodio"]
 
 [dependencies]
 thiserror = "2"
@@ -24,6 +25,7 @@ hound = { version = "3.5", optional = true }
 ureq = { version = "3", optional = true }
 sha2 = { version = "0.10", optional = true }
 dirs = { version = "6", optional = true }
+rodio = { version = "0.23", default-features = false, features = ["playback"], optional = true }
 
 [[example]]
 name = "speak"

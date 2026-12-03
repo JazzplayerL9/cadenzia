@@ -10,7 +10,7 @@ Cadenzia provides an ergonomic single-crate Rust API for local neural speech syn
 - **Tunable voice parameters:** Blend multiple speaker style embeddings, adjust native speaking rate (`speed`), tune clause/sentence/paragraph breathing room (`pause_scale`), add pronunciation/IPA overrides, and normalize RMS loudness with soft-peak limiting.
 - **One-shot & streaming API:** Generate complete `AudioBuffer` PCM (`Vec<f32>` at 24 kHz) or iterate lazily over `AudioChunk`s for low time-to-first-audio playback.
 - **Swappable acoustic backend:** Ships with an `ort` (ONNX Runtime) Kokoro v1.0 backend (`kokoro-v1.0.int8.onnx`), behind the `AcousticBackend` trait so custom PyTorch-exported ONNX checkpoints or pure-Rust backends plug in cleanly later.
-- **Zero forced audio hardware deps:** Core output is pure `f32` PCM; WAV encoding (`wav`) and verified model auto-download (`download`) are opt-in Cargo features.
+- **Zero forced audio hardware deps:** Core output is pure `f32` PCM (`24 kHz`), with pure-Rust windowed-sinc resampling (`AudioBuffer::resample`), WAV encoding (`wav`), verified model auto-download (`download`), and live speaker playback (`playback`) as opt-in features.
 
 ## Quickstart
 
@@ -85,15 +85,20 @@ curl -fL https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-fil
 curl -fL https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin -o models/voices-v1.0.bin
 ```
 
-Then run the `speak` example:
+Then run the `speak` example (save a WAV, resample to 48 kHz, or stream directly to your speakers with `--features playback -- --play`):
 
 ```bash
 cargo run --release --example speak -- \
   --voice af_heart \
   --blend af_bella:0.3 \
   --speed 1.0 \
+  --sample-rate 48000 \
   --out hello.wav \
   "Hello from Cadenzia! Synthesized locally in Rust."
+
+# Stream directly to speakers with low time-to-first-audio:
+cargo run --release --features playback --example speak -- \
+  --voice af_heart --play "Hello from Cadenzia!"
 ```
 
 Or enable the `download` feature in your app and call `TtsEngine::builder().auto_download().build()` to fetch and SHA-256-verify the Apache-2.0 assets into your platform cache directory automatically.
@@ -113,6 +118,7 @@ When you train your own voice or acoustic model in PyTorch and export it to ONNX
 - `backend-ort` *(default)*: Enables `KokoroOnnxBackend` via `ort`.
 - `wav` *(default)*: Enables `AudioBuffer::save_wav` and `to_wav_bytes` via `hound`.
 - `download`: Enables `TtsEngineBuilder::auto_download` with SHA-256 verification via `ureq` + `sha2`.
+- `playback`: Enables `AudioPlayer`, `TtsEngine::speak_blocking`, and `TtsEngine::speak_to` via `rodio` (requires ALSA dev headers on Linux).
 
 ## Licensing
 

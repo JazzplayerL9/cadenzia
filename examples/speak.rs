@@ -16,7 +16,9 @@ Options:
   --blend <ID:WEIGHT>    Blend secondary voice (repeatable, e.g. af_bella:0.3)
   --speed <FLOAT>        Speaking speed multiplier 0.25..=3.0 (default: 1.0)
   --pause-scale <FLOAT>  Pause duration multiplier 0.0..=5.0 (default: 1.0)
-  --out <PATH>           Output WAV file path (default: out.wav)
+  --sample-rate <HZ>     Resample output to target sample rate (e.g. 44100 or 48000)
+  --play                 Stream speech directly to default speakers (requires `playback` feature)
+  --out <PATH>           Output WAV file path (default: out.wav unless --play is used alone)
   --threads <N>          ONNX Runtime intra-op CPU thread count
   --list-voices          List available voices in the bundle and exit
   -h, --help             Show this help message"
@@ -36,7 +38,10 @@ fn main() {
     let mut blends: Vec<(String, f32)> = Vec::new();
     let mut speed = 1.0_f32;
     let mut pause_scale = 1.0_f32;
+    let mut sample_rate: Option<u32> = None;
+    let mut play = false;
     let mut out_path = PathBuf::from("out.wav");
+    let mut out_explicit = false;
     let mut threads: Option<usize> = None;
     let mut list_voices = false;
     let mut text_parts: Vec<String> = Vec::new();
@@ -59,10 +64,14 @@ fn main() {
                 return;
             }
             "--list-voices" => list_voices = true,
+            "--play" => play = true,
             "--model" => model_path = PathBuf::from(next_val(&mut i, "--model")),
             "--voices" => voices_path = PathBuf::from(next_val(&mut i, "--voices")),
             "--voice" => voice = next_val(&mut i, "--voice"),
-            "--out" => out_path = PathBuf::from(next_val(&mut i, "--out")),
+            "--out" => {
+                out_path = PathBuf::from(next_val(&mut i, "--out"));
+                out_explicit = true;
+            }
             "--blend" => {
                 let raw = next_val(&mut i, "--blend");
                 let Some((id, w_str)) = raw.split_once(':') else {
@@ -88,6 +97,13 @@ fn main() {
                     eprintln!("Invalid --pause-scale '{raw}'");
                     process::exit(2);
                 });
+            }
+            "--sample-rate" => {
+                let raw = next_val(&mut i, "--sample-rate");
+                sample_rate = Some(raw.parse().unwrap_or_else(|_| {
+                    eprintln!("Invalid --sample-rate '{raw}'");
+                    process::exit(2);
+                }));
             }
             "--threads" => {
                 let raw = next_val(&mut i, "--threads");
@@ -139,11 +155,28 @@ fn main() {
         params = params.blend(id, w);
     }
 
+    if play {
+        run_playback(
+            &engine,
+            &text,
+            &params,
+            sample_rate,
+            out_explicit.then_some(&out_path),
+        );
+        return;
+    }
+
     let started = Instant::now();
-    let audio = engine.synthesize(&text, &params).unwrap_or_else(|e| {
+    let mut audio = engine.synthesize(&text, &params).unwrap_or_else(|e| {
         eprintln!("Synthesis failed: {e}");
         process::exit(1);
     });
+    if let Some(target_sr) = sample_rate {
+        audio = audio.resample(target_sr).unwrap_or_else(|e| {
+            eprintln!("Resampling failed: {e}");
+            process::exit(1);
+        });
+    }
     let elapsed = started.elapsed();
 
     audio.save_wav(&out_path).unwrap_or_else(|e| {
@@ -166,4 +199,86 @@ fn main() {
         elapsed.as_secs_f32(),
         rtf
     );
+}
+
+#[cfg(feature = "playback")]
+fn run_playback(
+    engine: &TtsEngine,
+    text: &str,
+    params: &VoiceParams,
+    sample_rate: Option<u32>,
+    save_path: Option<&PathBuf>,
+) {
+    use cadenzia::{AudioBuffer, AudioPlayer};
+
+    let player = AudioPlayer::try_default().unwrap_or_else(|e| {
+        eprintln!("Failed to open audio playback device: {e}");
+        process::exit(1);
+    });
+
+    let started = Instant::now();
+    let mut ttfa = None;
+    let mut collected_samples = Vec::new();
+    let mut effective_sr = engine.sample_rate();
+
+    let stream = engine.stream(text, params).unwrap_or_else(|e| {
+        eprintln!("Streaming synthesis failed: {e}");
+        process::exit(1);
+    });
+
+    for chunk_res in stream {
+        let mut chunk = chunk_res.unwrap_or_else(|e| {
+            eprintln!("Chunk synthesis failed: {e}");
+            process::exit(1);
+        });
+        if let Some(target_sr) = sample_rate {
+            chunk = chunk.resample(target_sr).unwrap_or_else(|e| {
+                eprintln!("Chunk resampling failed: {e}");
+                process::exit(1);
+            });
+        }
+        effective_sr = chunk.sample_rate;
+        if ttfa.is_none() {
+            let first = started.elapsed();
+            ttfa = Some(first);
+            println!("First audio chunk ready in {:.3}s", first.as_secs_f32());
+        }
+        if save_path.is_some() {
+            collected_samples.extend_from_slice(&chunk.samples);
+        }
+        player.enqueue_chunk(&chunk);
+    }
+
+    if let Some(path) = save_path {
+        let buf = AudioBuffer {
+            samples: collected_samples,
+            sample_rate: effective_sr,
+        };
+        buf.save_wav(path).unwrap_or_else(|e| {
+            eprintln!("Failed to save WAV '{}': {e}", path.display());
+            process::exit(1);
+        });
+        println!(
+            "Saved {} ({:.2}s @ {} Hz)",
+            path.display(),
+            buf.duration_secs(),
+            buf.sample_rate
+        );
+    }
+
+    player.sleep_until_end();
+}
+
+#[cfg(not(feature = "playback"))]
+fn run_playback(
+    _engine: &TtsEngine,
+    _text: &str,
+    _params: &VoiceParams,
+    _sample_rate: Option<u32>,
+    _save_path: Option<&PathBuf>,
+) {
+    eprintln!(
+        "Playback requires the 'playback' Cargo feature. Rebuild with:\n  cargo run --release --features playback --example speak -- --play ..."
+    );
+    process::exit(2);
 }

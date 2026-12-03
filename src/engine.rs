@@ -365,6 +365,31 @@ impl TtsEngine {
         })
     }
 
+    /// Streams synthesized audio chunks into an existing [`AudioPlayer`](crate::AudioPlayer)
+    /// as soon as each chunk is generated.
+    #[cfg(feature = "playback")]
+    pub fn speak_to(
+        &self,
+        player: &crate::playback::AudioPlayer,
+        text: &str,
+        params: &VoiceParams,
+    ) -> Result<()> {
+        for chunk in self.stream(text, params)? {
+            let chunk = chunk?;
+            player.enqueue_chunk(&chunk);
+        }
+        Ok(())
+    }
+
+    /// Synthesizes `text` and streams it to the default system speakers, blocking until finished.
+    #[cfg(feature = "playback")]
+    pub fn speak_blocking(&self, text: &str, params: &VoiceParams) -> Result<()> {
+        let player = crate::playback::AudioPlayer::try_default()?;
+        self.speak_to(&player, text, params)?;
+        player.sleep_until_end();
+        Ok(())
+    }
+
     fn synthesize_chunk_samples(&self, text: &str, params: &VoiceParams) -> Result<Vec<f32>> {
         let dialect = params.effective_dialect();
         let phonemes = self.phonemizer.phonemize(text, dialect)?;

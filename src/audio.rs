@@ -6,7 +6,6 @@ use std::io::Cursor;
 #[cfg(feature = "wav")]
 use std::path::Path;
 
-#[cfg(feature = "wav")]
 use crate::error::{CadenziaError, Result};
 
 /// Complete synthesized mono PCM audio buffer (`f32` in `[-1.0, 1.0]`).
@@ -26,6 +25,15 @@ impl AudioBuffer {
             return 0.0;
         }
         self.samples.len() as f32 / self.sample_rate as f32
+    }
+
+    /// Resamples this buffer to `target_sample_rate` Hz using a pure-Rust windowed-sinc filter.
+    pub fn resample(&self, target_sample_rate: u32) -> Result<Self> {
+        let samples = resample_mono(&self.samples, self.sample_rate, target_sample_rate)?;
+        Ok(Self {
+            samples,
+            sample_rate: target_sample_rate,
+        })
     }
 
     /// Converts `[-1.0, 1.0]` `f32` samples to signed 16-bit PCM.
@@ -114,6 +122,75 @@ impl AudioChunk {
         }
         self.samples.len() as f32 / self.sample_rate as f32
     }
+
+    /// Resamples this chunk to `target_sample_rate` Hz using a pure-Rust windowed-sinc filter.
+    pub fn resample(&self, target_sample_rate: u32) -> Result<Self> {
+        let samples = resample_mono(&self.samples, self.sample_rate, target_sample_rate)?;
+        Ok(Self {
+            samples,
+            sample_rate: target_sample_rate,
+            text: self.text.clone(),
+            index: self.index,
+        })
+    }
+}
+
+/// Resamples mono PCM `samples` from `src_rate` Hz to `dst_rate` Hz using a
+/// Hann-windowed sinc interpolation filter with automatic anti-aliasing when downsampling.
+pub fn resample_mono(samples: &[f32], src_rate: u32, dst_rate: u32) -> Result<Vec<f32>> {
+    if src_rate == 0 || dst_rate == 0 {
+        return Err(CadenziaError::InvalidParameter(format!(
+            "sample rates must be non-zero (got {src_rate} -> {dst_rate})"
+        )));
+    }
+    if src_rate == dst_rate || samples.is_empty() {
+        return Ok(samples.to_vec());
+    }
+
+    const HALF_WIDTH: f64 = 8.0;
+    let cutoff = (f64::from(dst_rate) / f64::from(src_rate)).min(1.0);
+    let half_support = (HALF_WIDTH / cutoff).ceil() as isize;
+    let ratio = f64::from(src_rate) / f64::from(dst_rate);
+    let out_len = ((samples.len() as u64 * u64::from(dst_rate) + u64::from(src_rate) / 2)
+        / u64::from(src_rate))
+    .max(1) as usize;
+
+    let mut out = Vec::with_capacity(out_len);
+    for out_idx in 0..out_len {
+        let pos = out_idx as f64 * ratio;
+        let center = pos.floor() as isize;
+        let start = (center - half_support + 1).max(0);
+        let end = (center + half_support).min(samples.len() as isize - 1);
+
+        let mut acc = 0.0_f64;
+        let mut w_sum = 0.0_f64;
+        for j in start..=end {
+            let dx = pos - j as f64;
+            let scaled = dx * cutoff;
+            if scaled.abs() >= HALF_WIDTH {
+                continue;
+            }
+            let sinc = if dx.abs() < 1e-9 {
+                cutoff
+            } else {
+                let pi_x = std::f64::consts::PI * dx;
+                (pi_x * cutoff).sin() / pi_x
+            };
+            let win = 0.5 * (1.0 + (std::f64::consts::PI * scaled / HALF_WIDTH).cos());
+            let w = sinc * win;
+            acc += f64::from(samples[j as usize]) * w;
+            w_sum += w;
+        }
+
+        let sample = if w_sum.abs() > 1e-12 {
+            (acc / w_sum) as f32
+        } else {
+            0.0
+        };
+        out.push(sample);
+    }
+
+    Ok(out)
 }
 
 /// Trims leading and trailing near-silence while keeping a small padded margin
@@ -267,5 +344,52 @@ mod tests {
         let wav = buf.to_wav_bytes().unwrap();
         assert_eq!(&wav[..4], b"RIFF");
         assert_eq!(&wav[8..12], b"WAVE");
+    }
+
+    #[test]
+    fn resamples_identity_upsample_and_downsample_cleanly() {
+        let sr = 24_000_u32;
+        let samples: Vec<f32> = (0..sr as usize)
+            .map(|i| 0.5 * (2.0 * PI * 440.0 * (i as f32 / sr as f32)).sin())
+            .collect();
+        let buf = AudioBuffer {
+            samples: samples.clone(),
+            sample_rate: sr,
+        };
+
+        // Identity
+        let same = buf.resample(24_000).unwrap();
+        assert_eq!(same.samples, samples);
+
+        // 24k -> 48k and 44.1k upsampling
+        for target_sr in [48_000_u32, 44_100, 16_000] {
+            let resampled = buf.resample(target_sr).unwrap();
+            assert_eq!(resampled.sample_rate, target_sr);
+            assert_eq!(resampled.samples.len(), target_sr as usize);
+            assert!(resampled.samples.iter().all(|s| s.is_finite()));
+
+            // Compare interior region (avoiding half-filter-width edges) against exact 440Hz sine.
+            let margin = (target_sr / 100) as usize;
+            let mut sq_err = 0.0_f64;
+            let mut count = 0_usize;
+            for (i, &actual) in resampled.samples[margin..resampled.samples.len() - margin]
+                .iter()
+                .enumerate()
+            {
+                let t = (i + margin) as f64 / f64::from(target_sr);
+                let expected = 0.5 * (2.0 * std::f64::consts::PI * 440.0 * t).sin();
+                let diff = f64::from(actual) - expected;
+                sq_err += diff * diff;
+                count += 1;
+            }
+            let rmse = (sq_err / count as f64).sqrt();
+            assert!(
+                rmse < 0.01,
+                "resampling 24k -> {target_sr} RMSE too high: {rmse}"
+            );
+        }
+
+        // Zero sample rate rejected
+        assert!(buf.resample(0).is_err());
     }
 }
