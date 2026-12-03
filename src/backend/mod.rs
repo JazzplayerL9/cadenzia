@@ -1,4 +1,9 @@
 //! Pluggable acoustic model backends.
+//!
+//! Implement [`AcousticBackend`] to run your own PyTorch-exported ONNX checkpoints or pure-Rust
+//! inference models inside [`TtsEngine`](crate::TtsEngine) without changing downstream synthesis,
+//! streaming, or audio post-processing code. When the `backend-ort` feature is enabled,
+//! `KokoroOnnxBackend` provides out-of-the-box ONNX Runtime CPU inference.
 
 #[cfg(feature = "backend-ort")]
 pub mod kokoro_onnx;

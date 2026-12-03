@@ -1,4 +1,21 @@
-//! Audio buffers, silence trimming, crossfading, loudness normalization, and WAV export.
+//! Audio buffers, silence trimming, crossfading, loudness normalization, resampling, and WAV export.
+//!
+//! Synthesis outputs mono floating-point PCM (`f32` in `[-1.0, 1.0]`, `24 kHz` for Kokoro v1.0).
+//! Chunk boundaries use [`trim_silence`] (with `6 ms` fade-in and `14 ms` fade-out) paired with
+//! equal-power cosine [`append_with_crossfade`], RMS loudness [`normalize_and_limit`] with a
+//! `tanh` soft-knee ceiling below `0.98`, and pure-Rust windowed-sinc [`resample_mono`].
+//!
+//! # Example
+//!
+//! ```
+//! use cadenzia::audio::{normalize_and_limit, resample_mono};
+//!
+//! let mut samples = vec![0.25_f32; 240];
+//! normalize_and_limit(&mut samples, Some(-18.0));
+//! let upsampled = resample_mono(&samples, 24_000, 48_000)?;
+//! assert_eq!(upsampled.len(), 480);
+//! # Ok::<(), cadenzia::CadenziaError>(())
+//! ```
 
 use std::f32::consts::PI;
 #[cfg(feature = "wav")]

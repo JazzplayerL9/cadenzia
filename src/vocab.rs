@@ -1,4 +1,20 @@
 //! Kokoro v1.0 IPA-to-token vocabulary mapping.
+//!
+//! Converts phoneme strings over the 114-symbol Kokoro v1.0 alphabet into unpadded token IDs
+//! (`phonemes_to_tokens`) and pads sequences with leading and trailing `0` tokens clamped safely to
+//! [`MAX_PHONEME_TOKENS`] (`510` inner tokens / `512` total).
+//!
+//! # Example
+//!
+//! ```
+//! use cadenzia::vocab::{pad_tokens, phonemes_to_tokens};
+//!
+//! let tokens = phonemes_to_tokens("həlˈO");
+//! let padded = pad_tokens(&tokens);
+//! assert_eq!(padded.first().copied(), Some(0));
+//! assert_eq!(padded.last().copied(), Some(0));
+//! assert_eq!(padded.len(), tokens.len() + 2);
+//! ```
 
 /// Maximum number of unpadded phoneme tokens accepted per Kokoro forward pass.
 ///

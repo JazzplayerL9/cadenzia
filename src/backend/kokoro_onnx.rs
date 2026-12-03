@@ -1,4 +1,8 @@
-//! ONNX Runtime (`ort`) backend for Kokoro-style acoustic models.
+//! ONNX Runtime (`ort`) backend for Kokoro-style acoustic models (`backend-ort` feature).
+//!
+//! [`KokoroOnnxBackend`] automatically inspects ONNX graph input/output signatures (`tokens` or
+//! `input_ids`, 2D or 3D `style`, and 0D scalar or 1D `speed`) so `fp32`, `fp16`, and `int8`
+//! Kokoro v1.0 exports run seamlessly on CPU.
 
 use std::fmt;
 use std::path::Path;

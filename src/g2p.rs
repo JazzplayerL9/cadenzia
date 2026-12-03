@@ -1,4 +1,18 @@
-//! Grapheme-to-phoneme (G2P) conversion without GPL dependencies.
+//! Pure-Rust grapheme-to-phoneme (G2P) conversion without GPL dependencies.
+//!
+//! [`MisakiPhonemizer`] wraps MIT-licensed `misaki-rs` (`default-features = false`, zero `espeak-ng`)
+//! with [`EnglishOovFallback`] for unseen words and automatically infers
+//! [`Dialect`] (`EnUs` vs `EnGb`) from Kokoro speaker IDs unless overridden. Inline `[word](/ipa/)`
+//! directives are preserved verbatim even when engine-wide IPA overrides are registered.
+//!
+//! # Example
+//!
+//! ```
+//! use cadenzia::Dialect;
+//!
+//! assert_eq!(Dialect::from_voice_id("af_heart"), Dialect::EnUs);
+//! assert_eq!(Dialect::from_voice_id("bm_george"), Dialect::EnGb);
+//! ```
 
 use std::collections::HashMap;
 use std::fmt;

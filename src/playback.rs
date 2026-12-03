@@ -1,4 +1,25 @@
-//! Opt-in OS speaker playback backed by `rodio` (MIT / Apache-2.0).
+//! Cross-platform OS speaker playback backed by `rodio` (`playback` feature, MIT / Apache-2.0).
+//!
+//! Supports Windows (WASAPI), macOS (`CoreAudio`), and Linux (ALSA / `PulseAudio` / `PipeWire`).
+//! [`AudioPlayer`] keeps the OS stream handle (`MixerDeviceSink`) on the creating thread while
+//! sharing `Arc<Player>` and a generation counter with background workers so [`PlaybackHandle::stop`]
+//! and [`LivePlayback::stop`] immediately clear queued audio and invalidate any in-flight chunks
+//! for zero-lag barge-in.
+//!
+//! # Example
+//!
+//! ```no_run
+//! use std::sync::Arc;
+//! use cadenzia::{TtsEngine, VoiceParams};
+//!
+//! # fn play_live(engine: Arc<TtsEngine>) -> cadenzia::Result<()> {
+//! let live = engine.live_playback(VoiceParams::conversational())?;
+//! live.push_text("Speaking live through default speakers. ")?;
+//! live.push_text("Finishing smoothly.")?;
+//! live.finish()?; // Or call `live.stop()` at any time for instant barge-in
+//! # Ok(())
+//! # }
+//! ```
 
 use std::fmt;
 use std::num::NonZero;

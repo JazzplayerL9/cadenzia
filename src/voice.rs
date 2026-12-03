@@ -1,4 +1,24 @@
-//! Speaker style embeddings, `.npz` voice bundle loading, and voice blending.
+//! Speaker style embeddings, `.npz` voice bundle loading, presets, and voice blending.
+//!
+//! Each voice stores either `[N, 1, 256]` length-indexed style vectors (standard Kokoro v1.0
+//! `.npz` bundles) or a single `[256]` vector reused for any sequence length. Start with curated
+//! presets like [`VoiceParams::warm_narrator`], or blend multiple voices with [`VoiceParams::blend`]:
+//! when blend weights sum to `<= 1.0`, the primary voice receives `1.0 - sum`; when `> 1.0`,
+//! weights `[1.0, w1, ...]` are normalized automatically.
+//!
+//! # Example
+//!
+//! ```
+//! use cadenzia::{STYLE_DIM, VoiceData, VoiceParams, VoiceStore};
+//!
+//! let mut store = VoiceStore::new();
+//! store.insert("a", VoiceData::new(vec![[1.0_f32; STYLE_DIM]])?);
+//! store.insert("b", VoiceData::new(vec![[3.0_f32; STYLE_DIM]])?);
+//!
+//! let style = store.resolve_style(&VoiceParams::new("a").blend("b", 0.25), 10)?;
+//! assert!((style[0] - 1.5).abs() < 1e-6);
+//! # Ok::<(), cadenzia::CadenziaError>(())
+//! ```
 
 use std::collections::HashMap;
 use std::fs::File;

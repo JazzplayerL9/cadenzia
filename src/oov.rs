@@ -1,4 +1,19 @@
 //! Pure-Rust English out-of-vocabulary (OOV) letter-to-sound fallback (MIT, zero GPL).
+//!
+//! Combines a curated modern/developer `TECH_LEXICON`, hard-`g` (`github`, `gg`, `gu`, `git*`,
+//! `get*`) rules, camelCase and compound splitting, acronym spelling, and digit-aware digraph/vowel
+//! letter-to-sound rules so unknown identifiers and proper nouns pronounce cleanly without
+//! `espeak-ng`.
+//!
+//! # Example
+//!
+//! ```
+//! use cadenzia::{Dialect, EnglishOovFallback};
+//!
+//! let fallback = EnglishOovFallback::new(Dialect::EnUs);
+//! let ipa = fallback.phonemize_word("GitHub").expect("valid ASCII letters");
+//! assert!(ipa.starts_with('ɡ'));
+//! ```
 
 use misaki_rs::fallback::{Fallback, FallbackError};
 

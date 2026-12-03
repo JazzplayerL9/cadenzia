@@ -1,4 +1,8 @@
-//! Error types for Cadenzia.
+//! Error and result types for Cadenzia.
+//!
+//! Covers I/O, ONNX model loading/inference, `.npz`/`.npy` voice parsing, parameter validation,
+//! empty-input checks, G2P conversion, WAV/audio failures, and (when the `download` feature is
+//! enabled) HTTP fetch and SHA-256 verification errors via [`CadenziaError`].
 
 use thiserror::Error;
 

@@ -1,0 +1,94 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify tag matches Cargo.toml version
+        shell: bash
+        run: |
+          tag_version="${GITHUB_REF_NAME#v}"
+          pkg_version="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
+          if [ "$tag_version" != "$pkg_version" ]; then
+            echo "Tag version ($tag_version) does not match Cargo.toml version ($pkg_version)"
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install ALSA dev headers for playback feature
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Clippy (no default features)
+        run: cargo clippy --no-default-features -- -D warnings
+      - name: Clippy (default features, all targets)
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Clippy (all targets & features)
+        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Docs (no default features)
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --no-default-features
+      - name: Docs (all features)
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
+      - name: Doc tests (no default features)
+        run: cargo test --doc --no-default-features
+      - name: Test (all targets & features)
+        run: cargo test --all-features
+      - name: Package check
+        run: cargo package --locked
+
+  release:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v ver="## [$version]" '
+            $0 ~ "^## \\[" {
+              if (found) exit;
+              if (index($0, ver) == 1) { found = 1; next }
+            }
+            found { print }
+          ' CHANGELOG.md > release_notes.md
+
+          if [ -s release_notes.md ]; then
+            {
+              echo ""
+              echo "---"
+              echo "- **Crates.io:** https://crates.io/crates/cadenzia/$version"
+              echo "- **Documentation:** https://docs.rs/cadenzia/$version"
+            } >> release_notes.md
+          else
+            rm -f release_notes.md
+          fi
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -f release_notes.md ]; then
+            gh release create "$GITHUB_REF_NAME" \
+              --title "cadenzia $GITHUB_REF_NAME" \
+              --verify-tag \
+              --notes-file release_notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              --title "cadenzia $GITHUB_REF_NAME" \
+              --verify-tag \
+              --generate-notes
+          fi

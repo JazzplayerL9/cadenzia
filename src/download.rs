@@ -1,7 +1,20 @@
-//! Optional verified download & local caching for Apache-2.0 Kokoro v1.0 ONNX assets.
+//! Optional verified download & local caching for Apache-2.0 Kokoro v1.0 ONNX assets (`download` feature).
 //!
-//! Model weights are distributed under the Apache-2.0 license by upstream Kokoro authors
-//! and cached outside the source repository.
+//! Uses [`ureq`] and SHA-256 verification (`sha2`) to fetch model weights atomically via
+//! per-attempt temporary files cleaned up automatically on failure, into [`default_cache_dir`].
+//! Model weights are Apache-2.0 licensed by upstream Kokoro authors and stored outside the crate.
+//!
+//! # Example
+//!
+//! ```no_run
+//! use cadenzia::TtsEngine;
+//!
+//! # fn init() -> cadenzia::Result<()> {
+//! #[cfg(feature = "backend-ort")]
+//! let _engine = TtsEngine::builder().auto_download().build()?;
+//! # Ok(())
+//! # }
+//! ```
 
 use std::fs::{self, File};
 use std::io::{Read, Write};

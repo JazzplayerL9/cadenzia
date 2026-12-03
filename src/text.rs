@@ -1,4 +1,27 @@
-//! Text normalization and prosody-aware chunking.
+//! Pure-Rust text normalization, prosody-aware chunking, and incremental stream buffering.
+//!
+//! [`DefaultNormalizer`] cleans markdown while protecting `[pause:...]` and `[word](/ipa/)`
+//! directives, expands URLs/emails, normalizes dates, times, units, and numeric ranges, and
+//! applies case-insensitive word overrides. [`chunk_text`] splits normalized text along paragraph,
+//! sentence, clause, and explicit pause boundaries, while [`TextStreamBuffer`] incrementally
+//! buffers streamed LLM token deltas until safe spoken boundaries arrive.
+//!
+//! # Example
+//!
+//! ```
+//! use cadenzia::{DefaultNormalizer, TextNormalizer, TextStreamBuffer};
+//!
+//! let norm = DefaultNormalizer::new();
+//! assert_eq!(
+//!     norm.normalize("Released **2026-12-02** at 9:00 AM!"),
+//!     "Released December 2nd, 2026 at 9 A.M.!"
+//! );
+//!
+//! let mut buf = TextStreamBuffer::new();
+//! assert!(buf.push("Dr. Smith ").is_empty());
+//! assert_eq!(buf.push("arrived. Tail"), vec!["Dr. Smith arrived."]);
+//! assert_eq!(buf.flush(), Some("Tail".into()));
+//! ```
 
 use std::collections::HashMap;
 

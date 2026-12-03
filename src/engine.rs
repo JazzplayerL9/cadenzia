@@ -1,4 +1,15 @@
-//! High-level `TtsEngine` builder, one-shot synthesis, and lazy streaming API.
+//! High-level [`TtsEngine`] builder, one-shot synthesis, and streaming APIs.
+//!
+//! [`TtsEngine`] is `Send + Sync` and designed to be wrapped in an [`Arc`] and shared
+//! across worker threads or async runtimes:
+//!
+//! - [`TtsEngine::synthesize`] generates a single normalized, crossfaded [`AudioBuffer`].
+//! - [`TtsEngine::stream`] yields chunks lazily via a borrowed iterator.
+//! - [`TtsEngine::stream_owned`] and [`TtsEngine::stream_background`] provide `'static`,
+//!   cooperatively cancellable streams ([`StreamCancelHandle`]).
+//! - [`TtsEngine::live_stream`] opens an interactive FIFO session ([`LiveStream`]) where
+//!   incoming token deltas are buffered at natural clause/sentence boundaries and emitted
+//!   in strict input order.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -996,7 +1007,7 @@ fn run_live_command_loop(
     Ok(())
 }
 
-/// Thread-safe writer half of a [`LiveStream`] or [`LivePlayback`](crate::LivePlayback) session.
+/// Thread-safe writer half of a [`LiveStream`] or `LivePlayback` session.
 pub struct LiveStreamWriter {
     tx: Mutex<Option<mpsc::Sender<LiveCommand>>>,
     cancel: StreamCancelHandle,
