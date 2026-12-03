@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
 use crate::audio::{
@@ -16,7 +16,8 @@ use crate::backend::KokoroOnnxBackend;
 use crate::error::{CadenziaError, Result};
 use crate::g2p::{MisakiPhonemizer, Phonemizer};
 use crate::text::{
-    DEFAULT_MAX_CHUNK_CHARS, DefaultNormalizer, TextChunk, TextNormalizer, chunk_text,
+    DEFAULT_MAX_CHUNK_CHARS, DefaultNormalizer, TextChunk, TextNormalizer, TextStreamBuffer,
+    chunk_text,
 };
 use crate::vocab::phonemes_to_tokens;
 use crate::voice::{VoiceParams, VoiceStore};
@@ -528,6 +529,143 @@ impl TtsEngine {
         spawn_playback_worker(Some(sink), shared_player, gen_arc, expected_gen, owned)
     }
 
+    /// Starts an interactive, FIFO-ordered live text-to-audio session.
+    ///
+    /// Push streamed text deltas (e.g. LLM tokens) into [`LiveStream::push_text`] and read
+    /// synthesized [`AudioChunk`]s in strict input order as soon as clauses/sentences complete.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::InvalidParameter`], [`CadenziaError::VoiceNotFound`], or
+    /// [`CadenziaError::Inference`] if voice configuration fails or the worker thread cannot
+    /// be spawned.
+    pub fn live_stream(self: &Arc<Self>, params: VoiceParams) -> Result<LiveStream> {
+        params.validate()?;
+        let _ = self.voices.resolve_style(&params, 1)?;
+
+        let (cmd_tx, cmd_rx) = mpsc::channel::<LiveCommand>();
+        let (audio_tx, audio_rx) = mpsc::sync_channel::<Result<AudioChunk>>(4);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancel_handle = StreamCancelHandle {
+            cancelled: Arc::clone(&cancelled),
+        };
+        let engine = Arc::clone(self);
+
+        thread::Builder::new()
+            .name("cadenzia-live".into())
+            .spawn(move || {
+                let mut stop_sending = false;
+                let res = run_live_command_loop(&engine, &params, &cmd_rx, &cancelled, |chunk| {
+                    if audio_tx.send(Ok(chunk)).is_err() {
+                        stop_sending = true;
+                        return false;
+                    }
+                    true
+                });
+                if let Err(err) = res
+                    && !stop_sending
+                    && !cancelled.load(Ordering::SeqCst)
+                {
+                    let _ = audio_tx.send(Err(err));
+                }
+            })
+            .map_err(|e| CadenziaError::Inference(format!("failed to spawn live thread: {e}")))?;
+
+        Ok(LiveStream {
+            writer: LiveStreamWriter::from_parts(cmd_tx, cancel_handle.clone()),
+            reader: LiveStreamReader {
+                rx: audio_rx,
+                cancel: cancel_handle,
+            },
+        })
+    }
+
+    /// Starts an interactive live speaker-playback session into an existing
+    /// [`AudioPlayer`](crate::AudioPlayer), returning a [`LivePlayback`](crate::LivePlayback).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::InvalidParameter`], [`CadenziaError::VoiceNotFound`], or
+    /// [`CadenziaError::Audio`] if voice validation fails or the worker thread cannot spawn.
+    #[cfg(feature = "playback")]
+    pub fn live_playback_to(
+        self: &Arc<Self>,
+        player: &crate::playback::AudioPlayer,
+        params: VoiceParams,
+    ) -> Result<crate::playback::LivePlayback> {
+        params.validate()?;
+        let _ = self.voices.resolve_style(&params, 1)?;
+        let shared_player = player.shared_player();
+        let (gen_arc, expected_gen) = player.generation_handle();
+        spawn_live_playback_worker(self, params, None, shared_player, gen_arc, expected_gen)
+    }
+
+    /// Opens the default OS audio device and starts an interactive live speaker-playback
+    /// session, returning a [`LivePlayback`](crate::LivePlayback).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::Audio`], [`CadenziaError::InvalidParameter`], or
+    /// [`CadenziaError::VoiceNotFound`] if the audio device cannot open or parameters fail.
+    #[cfg(feature = "playback")]
+    pub fn live_playback(
+        self: &Arc<Self>,
+        params: VoiceParams,
+    ) -> Result<crate::playback::LivePlayback> {
+        params.validate()?;
+        let _ = self.voices.resolve_style(&params, 1)?;
+        let player = crate::playback::AudioPlayer::try_default()?;
+        let (sink, shared_player, gen_arc) = player.into_parts();
+        let expected_gen = gen_arc.load(Ordering::SeqCst);
+        spawn_live_playback_worker(
+            self,
+            params,
+            Some(sink),
+            shared_player,
+            gen_arc,
+            expected_gen,
+        )
+    }
+
+    fn synthesize_live_segment(
+        &self,
+        segment: &str,
+        params: &VoiceParams,
+        next_index: &mut usize,
+        cancel: &AtomicBool,
+        mut on_chunk: impl FnMut(AudioChunk) -> bool,
+    ) -> Result<bool> {
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
+        let normalized = self.normalizer.normalize(segment);
+        let chunks = chunk_text(&normalized, self.max_chunk_chars);
+        if chunks.is_empty() {
+            return Ok(true);
+        }
+
+        let mut chunk_iter = chunks.into_iter();
+        let mut yielded_here = false;
+        while let Some(res) = self.next_synthesized_chunk(
+            params,
+            &mut chunk_iter,
+            next_index,
+            &mut yielded_here,
+            Some(cancel),
+        ) {
+            match res {
+                Ok(chunk) => {
+                    if !on_chunk(chunk) || cancel.load(Ordering::SeqCst) {
+                        return Ok(false);
+                    }
+                }
+                Err(CadenziaError::EmptyInput) => return Ok(true),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(!cancel.load(Ordering::SeqCst))
+    }
+
     fn prepare_chunks(&self, text: &str, params: &VoiceParams) -> Result<Vec<TextChunk>> {
         params.validate()?;
         // Validate the primary and blended voice names up front before iterating.
@@ -779,6 +917,294 @@ impl Drop for BackgroundStream {
     }
 }
 
+pub(crate) enum LiveCommand {
+    Text(String),
+    Flush,
+}
+
+fn run_live_command_loop(
+    engine: &TtsEngine,
+    params: &VoiceParams,
+    cmd_rx: &mpsc::Receiver<LiveCommand>,
+    cancel: &AtomicBool,
+    mut on_chunk: impl FnMut(AudioChunk) -> bool,
+) -> Result<()> {
+    let mut text_buf = TextStreamBuffer::new();
+    let mut next_index = 0_usize;
+
+    while let Ok(cmd) = cmd_rx.recv() {
+        if cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        match cmd {
+            LiveCommand::Text(frag) => {
+                for seg in text_buf.push(&frag) {
+                    if !engine.synthesize_live_segment(
+                        &seg,
+                        params,
+                        &mut next_index,
+                        cancel,
+                        &mut on_chunk,
+                    )? {
+                        return Ok(());
+                    }
+                }
+            }
+            LiveCommand::Flush => {
+                if let Some(seg) = text_buf.flush()
+                    && !engine.synthesize_live_segment(
+                        &seg,
+                        params,
+                        &mut next_index,
+                        cancel,
+                        &mut on_chunk,
+                    )?
+                {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    if !cancel.load(Ordering::SeqCst)
+        && let Some(tail) = text_buf.flush()
+    {
+        let _ = engine.synthesize_live_segment(
+            &tail,
+            params,
+            &mut next_index,
+            cancel,
+            &mut on_chunk,
+        )?;
+    }
+    Ok(())
+}
+
+/// Thread-safe writer half of a [`LiveStream`] or [`LivePlayback`](crate::LivePlayback) session.
+pub struct LiveStreamWriter {
+    tx: Mutex<Option<mpsc::Sender<LiveCommand>>>,
+    cancel: StreamCancelHandle,
+}
+
+impl fmt::Debug for LiveStreamWriter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let open = self.tx.lock().is_ok_and(|guard| guard.is_some());
+        f.debug_struct("LiveStreamWriter")
+            .field("open", &open)
+            .field("cancelled", &self.cancel.is_cancelled())
+            .finish()
+    }
+}
+
+impl LiveStreamWriter {
+    pub(crate) const fn from_parts(
+        tx: mpsc::Sender<LiveCommand>,
+        cancel: StreamCancelHandle,
+    ) -> Self {
+        Self {
+            tx: Mutex::new(Some(tx)),
+            cancel,
+        }
+    }
+
+    /// Enqueues a streamed text fragment (such as an LLM token delta) in FIFO order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::Inference`] if the live stream was cancelled or already closed.
+    pub fn push_text(&self, fragment: &str) -> Result<()> {
+        self.send_command(|| {
+            if fragment.is_empty() {
+                None
+            } else {
+                Some(LiveCommand::Text(fragment.to_owned()))
+            }
+        })
+    }
+
+    /// Forces any partially buffered text currently held inside the stream to be synthesized
+    /// immediately without waiting for trailing punctuation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::Inference`] if the live stream was cancelled or already closed.
+    pub fn flush(&self) -> Result<()> {
+        self.send_command(|| Some(LiveCommand::Flush))
+    }
+
+    /// Closes the input side of the stream so all remaining buffered text synthesizes and the
+    /// reader terminates cleanly once drained.
+    pub fn finish(self) {
+        self.close_input();
+    }
+
+    /// Cancels the live stream immediately and closes the input channel.
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+        self.close_input();
+    }
+
+    /// Returns a cloneable cancellation handle for this live stream.
+    #[must_use]
+    pub fn cancel_handle(&self) -> StreamCancelHandle {
+        self.cancel.clone()
+    }
+
+    pub(crate) fn close_input(&self) {
+        if let Ok(mut guard) = self.tx.lock() {
+            *guard = None;
+        }
+    }
+
+    fn send_command(&self, make_cmd: impl FnOnce() -> Option<LiveCommand>) -> Result<()> {
+        if self.cancel.is_cancelled() {
+            return Err(CadenziaError::Inference("live stream was cancelled".into()));
+        }
+        let sender = {
+            let guard = self.tx.lock().map_err(|e| {
+                CadenziaError::Inference(format!("live stream mutex poisoned: {e}"))
+            })?;
+            guard.as_ref().cloned()
+        };
+        let Some(sender) = sender else {
+            return Err(CadenziaError::Inference("live stream is closed".into()));
+        };
+        if let Some(cmd) = make_cmd() {
+            sender
+                .send(cmd)
+                .map_err(|_send_err| CadenziaError::Inference("live stream is closed".into()))?;
+        }
+        Ok(())
+    }
+}
+
+/// Reader half of a [`LiveStream`], yielding synthesized [`AudioChunk`]s in FIFO order.
+///
+/// Dropping the reader automatically signals cancellation to the synthesis worker.
+pub struct LiveStreamReader {
+    rx: mpsc::Receiver<Result<AudioChunk>>,
+    cancel: StreamCancelHandle,
+}
+
+impl fmt::Debug for LiveStreamReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LiveStreamReader")
+            .field("cancelled", &self.cancel.is_cancelled())
+            .finish_non_exhaustive()
+    }
+}
+
+impl LiveStreamReader {
+    /// Blocks until the next synthesized [`AudioChunk`] is ready, or returns `None` when closed.
+    #[must_use]
+    pub fn recv(&self) -> Option<Result<AudioChunk>> {
+        self.rx.recv().ok()
+    }
+
+    /// Attempts to receive the next synthesized [`AudioChunk`] without blocking.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`mpsc::TryRecvError::Empty`] if no chunk is ready yet, or
+    /// [`mpsc::TryRecvError::Disconnected`] when the live stream has finished.
+    pub fn try_recv(&self) -> std::result::Result<Result<AudioChunk>, mpsc::TryRecvError> {
+        self.rx.try_recv()
+    }
+
+    /// Signals cancellation to the live synthesis worker.
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    /// Returns a cloneable cancellation handle for this live stream.
+    #[must_use]
+    pub fn cancel_handle(&self) -> StreamCancelHandle {
+        self.cancel.clone()
+    }
+}
+
+impl Iterator for LiveStreamReader {
+    type Item = Result<AudioChunk>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.recv()
+    }
+}
+
+impl Drop for LiveStreamReader {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+/// Interactive single-handle or split producer/consumer FIFO live text-to-audio session.
+#[derive(Debug)]
+pub struct LiveStream {
+    writer: LiveStreamWriter,
+    reader: LiveStreamReader,
+}
+
+impl LiveStream {
+    /// Pushes a streamed text fragment (such as an LLM token delta) into the synthesis queue.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::Inference`] if the live stream was cancelled or closed.
+    pub fn push_text(&self, fragment: &str) -> Result<()> {
+        self.writer.push_text(fragment)
+    }
+
+    /// Forces any partially buffered text to be synthesized immediately.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::Inference`] if the live stream was cancelled or closed.
+    pub fn flush(&self) -> Result<()> {
+        self.writer.flush()
+    }
+
+    /// Blocks until the next synthesized [`AudioChunk`] is ready, or returns `None` when closed.
+    #[must_use]
+    pub fn recv(&self) -> Option<Result<AudioChunk>> {
+        self.reader.recv()
+    }
+
+    /// Attempts to receive the next synthesized [`AudioChunk`] without blocking.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`mpsc::TryRecvError::Empty`] if no chunk is ready yet, or
+    /// [`mpsc::TryRecvError::Disconnected`] when the live stream has finished.
+    pub fn try_recv(&self) -> std::result::Result<Result<AudioChunk>, mpsc::TryRecvError> {
+        self.reader.try_recv()
+    }
+
+    /// Closes the input side and returns the [`LiveStreamReader`] to drain all remaining chunks.
+    #[must_use]
+    pub fn finish(self) -> LiveStreamReader {
+        self.writer.finish();
+        self.reader
+    }
+
+    /// Splits this session into independent [`LiveStreamWriter`] and [`LiveStreamReader`] halves
+    /// for concurrent producer/consumer threads.
+    #[must_use]
+    pub fn split(self) -> (LiveStreamWriter, LiveStreamReader) {
+        (self.writer, self.reader)
+    }
+
+    /// Cancels the live stream and closes its input queue.
+    pub fn cancel(&self) {
+        self.writer.cancel();
+    }
+
+    /// Returns a cloneable cancellation handle for this live stream.
+    #[must_use]
+    pub fn cancel_handle(&self) -> StreamCancelHandle {
+        self.writer.cancel_handle()
+    }
+}
+
 #[cfg(feature = "playback")]
 struct DoneFlagGuard(Arc<AtomicBool>);
 
@@ -833,6 +1259,56 @@ fn spawn_playback_worker(
         shared_player,
         gen_arc,
         cancel,
+        synth_done,
+        join,
+    ))
+}
+
+#[cfg(feature = "playback")]
+fn spawn_live_playback_worker(
+    engine: &Arc<TtsEngine>,
+    params: VoiceParams,
+    owned_sink: Option<rodio::MixerDeviceSink>,
+    shared_player: Arc<rodio::Player>,
+    gen_arc: Arc<std::sync::atomic::AtomicU64>,
+    expected_gen: u64,
+) -> Result<crate::playback::LivePlayback> {
+    let (cmd_tx, cmd_rx) = mpsc::channel::<LiveCommand>();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let cancel_handle = StreamCancelHandle {
+        cancelled: Arc::clone(&cancelled),
+    };
+    let synth_done = Arc::new(AtomicBool::new(false));
+    let synth_done_worker = Arc::clone(&synth_done);
+    let player_worker = Arc::clone(&shared_player);
+    let gen_worker = Arc::clone(&gen_arc);
+    let engine_worker = Arc::clone(engine);
+
+    let join = thread::Builder::new()
+        .name("cadenzia-live-play".into())
+        .spawn(move || {
+            let _done_guard = DoneFlagGuard(synth_done_worker);
+            run_live_command_loop(&engine_worker, &params, &cmd_rx, &cancelled, |chunk| {
+                if cancelled.load(Ordering::SeqCst)
+                    || gen_worker.load(Ordering::SeqCst) != expected_gen
+                {
+                    return false;
+                }
+                crate::playback::enqueue_on_player(
+                    &player_worker,
+                    chunk.samples,
+                    chunk.sample_rate,
+                );
+                true
+            })
+        })
+        .map_err(|e| CadenziaError::Audio(format!("failed to spawn live playback thread: {e}")))?;
+
+    Ok(crate::playback::LivePlayback::new(
+        owned_sink,
+        shared_player,
+        gen_arc,
+        LiveStreamWriter::from_parts(cmd_tx, cancel_handle),
         synth_done,
         join,
     ))
@@ -953,9 +1429,12 @@ mod tests {
         assert_send_sync::<AudioChunk>();
         assert_send_sync::<VoiceParams>();
         assert_send_sync::<StreamCancelHandle>();
-        assert_send_sync::<crate::text::TextStreamBuffer>();
+        assert_send_sync::<TextStreamBuffer>();
+        assert_send_sync::<LiveStreamWriter>();
         assert_send::<OwnedSynthesisStream>();
         assert_send::<BackgroundStream>();
+        assert_send::<LiveStream>();
+        assert_send::<LiveStreamReader>();
     }
 
     #[test]
@@ -993,5 +1472,40 @@ mod tests {
         handle.cancel();
         assert!(handle.is_cancelled());
         drop(bg_cancel);
+    }
+
+    #[test]
+    fn live_stream_orders_fragments_skips_empty_and_supports_cancel() {
+        let engine = Arc::new(mock_engine());
+        let params = VoiceParams::new("af_heart");
+
+        let (writer, reader) = engine.live_stream(params.clone()).unwrap().split();
+        writer.push_text("Dr. ").unwrap();
+        writer.push_text("Smith ").unwrap();
+        writer.push_text("arrived. ").unwrap();
+        writer.push_text("---").unwrap();
+        writer.push_text(" How are you?").unwrap();
+        writer.finish();
+
+        let chunks: Vec<AudioChunk> = reader.collect::<Result<Vec<_>>>().unwrap();
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].index, 0);
+        assert_eq!(chunks[1].index, 1);
+        assert!(chunks[0].text.contains("Dr. Smith arrived."));
+        assert!(chunks[1].text.contains("How are you?"));
+
+        let live = engine.live_stream(params).unwrap();
+        live.push_text("First immediate sentence! ").unwrap();
+        let chunk = live.recv().unwrap().unwrap();
+        assert_eq!(chunk.index, 0);
+        live.push_text("Buffered tail").unwrap();
+        live.flush().unwrap();
+        let flushed = live.recv().unwrap().unwrap();
+        assert_eq!(flushed.index, 1);
+
+        live.cancel();
+        assert!(live.push_text("More text").is_err());
+        let remaining = live.finish().collect::<Result<Vec<_>>>().unwrap();
+        assert!(remaining.is_empty());
     }
 }

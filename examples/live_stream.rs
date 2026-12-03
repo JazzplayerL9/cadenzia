@@ -13,7 +13,7 @@ use std::process;
 use std::sync::Arc;
 use std::time::Instant;
 
-use cadenzia::{TextStreamBuffer, TtsEngine, TtsEngineBuilder, VoiceParams};
+use cadenzia::{TtsEngine, TtsEngineBuilder, VoiceParams};
 
 struct CliArgs {
     model_path: PathBuf,
@@ -214,38 +214,50 @@ fn run_demo(engine: &Arc<TtsEngine>, params: &VoiceParams, no_audio: bool) {
     ];
 
     let mut sink = init_sink(no_audio);
-    let mut buf = TextStreamBuffer::new();
     let started = Instant::now();
     let mut ttfa_secs: Option<f32> = None;
     let mut total_audio_secs = 0.0_f32;
     let mut total_chunks = 0_usize;
 
-    for token in TOKENS {
-        for segment in buf.push(token) {
-            process_demo_segment(
-                engine,
-                params,
-                &segment,
-                started,
-                &mut ttfa_secs,
-                &mut total_audio_secs,
-                &mut total_chunks,
-                &mut sink,
-            );
+    let (writer, reader) = engine
+        .live_stream(params.clone())
+        .unwrap_or_else(|e| {
+            eprintln!("Failed to open live stream: {e}");
+            process::exit(1);
+        })
+        .split();
+
+    let producer = std::thread::spawn(move || {
+        for token in TOKENS {
+            if let Err(e) = writer.push_text(token) {
+                eprintln!("Live stream push failed: {e}");
+                break;
+            }
         }
-    }
-    if let Some(tail) = buf.flush() {
-        process_demo_segment(
-            engine,
-            params,
-            &tail,
-            started,
-            &mut ttfa_secs,
-            &mut total_audio_secs,
-            &mut total_chunks,
-            &mut sink,
+        writer.finish();
+    });
+
+    for chunk_res in reader {
+        let chunk = chunk_res.unwrap_or_else(|e| {
+            eprintln!("Chunk synthesis error: {e}");
+            process::exit(1);
+        });
+        if ttfa_secs.is_none() {
+            let ttfa = started.elapsed().as_secs_f32();
+            ttfa_secs = Some(ttfa);
+            println!("[first audio] {ttfa:.3}s");
+        }
+        println!(
+            "[chunk {}] {} ({:.2}s)",
+            chunk.index,
+            chunk.text,
+            chunk.duration_secs()
         );
+        total_audio_secs += chunk.duration_secs();
+        total_chunks += 1;
+        enqueue_sink(&mut sink, &chunk);
     }
+    let _ = producer.join();
 
     finish_sink(&sink);
     let synth_secs = started.elapsed().as_secs_f32();
@@ -258,43 +270,6 @@ fn run_demo(engine: &Arc<TtsEngine>, params: &VoiceParams, no_audio: bool) {
         "Demo complete: chunks={total_chunks}, TTFA={:.3}s, audio={total_audio_secs:.2}s, total_time={synth_secs:.2}s, RTF={rtf:.3}x",
         ttfa_secs.unwrap_or(0.0)
     );
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Demo accumulator tracks timing, chunk count, and output sink cleanly"
-)]
-fn process_demo_segment(
-    engine: &Arc<TtsEngine>,
-    params: &VoiceParams,
-    segment: &str,
-    started: Instant,
-    ttfa_secs: &mut Option<f32>,
-    total_audio_secs: &mut f32,
-    total_chunks: &mut usize,
-    sink: &mut SinkState,
-) {
-    println!("[stream segment] {segment}");
-    let stream = engine
-        .stream_background(segment, params.clone(), 4)
-        .unwrap_or_else(|e| {
-            eprintln!("Streaming failed for segment: {e}");
-            process::exit(1);
-        });
-    for chunk_res in stream {
-        let chunk = chunk_res.unwrap_or_else(|e| {
-            eprintln!("Chunk synthesis error: {e}");
-            process::exit(1);
-        });
-        if ttfa_secs.is_none() {
-            let ttfa = started.elapsed().as_secs_f32();
-            *ttfa_secs = Some(ttfa);
-            println!("[first audio] {ttfa:.3}s");
-        }
-        *total_audio_secs += chunk.duration_secs();
-        *total_chunks += 1;
-        enqueue_sink(sink, &chunk);
-    }
 }
 
 fn print_repl_help() {

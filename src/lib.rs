@@ -47,13 +47,13 @@ pub use backend::AcousticBackend;
 #[cfg(feature = "backend-ort")]
 pub use backend::KokoroOnnxBackend;
 pub use engine::{
-    BackgroundStream, OwnedSynthesisStream, StreamCancelHandle, SynthesisStream, TtsEngine,
-    TtsEngineBuilder,
+    BackgroundStream, LiveStream, LiveStreamReader, LiveStreamWriter, OwnedSynthesisStream,
+    StreamCancelHandle, SynthesisStream, TtsEngine, TtsEngineBuilder,
 };
 pub use error::{CadenziaError, Result};
 pub use g2p::{Dialect, MisakiPhonemizer, Phonemizer};
 pub use oov::EnglishOovFallback;
 #[cfg(feature = "playback")]
-pub use playback::{AudioPlayer, PlaybackHandle};
+pub use playback::{AudioPlayer, LivePlayback, PlaybackHandle};
 pub use text::{DefaultNormalizer, PauseKind, TextChunk, TextNormalizer, TextStreamBuffer};
 pub use voice::{STYLE_DIM, VoiceData, VoiceParams, VoiceStore};

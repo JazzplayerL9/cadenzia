@@ -118,35 +118,47 @@ Or enable the `download` feature in your app and call `TtsEngine::builder().auto
 
 ## Real-Time Streaming & Barge-In Playback
 
-For conversational agents or streaming LLM token deltas, buffer incoming text fragments with `TextStreamBuffer`, synthesize ahead of playback via `stream_background`, or speak asynchronously with instant barge-in cancellation via `PlaybackHandle`:
+For conversational agents or streaming LLM token deltas, open an interactive FIFO `LiveStream` (PCM chunks) or `LivePlayback` session (direct OS speakers with instant barge-in cancellation):
 
 ```rust
 use std::sync::Arc;
-use cadenzia::{TextStreamBuffer, TtsEngine, VoiceParams};
+use cadenzia::{TtsEngine, VoiceParams};
 
 # fn demo(engine: Arc<TtsEngine>) -> cadenzia::Result<()> {
-let mut buf = TextStreamBuffer::new();
 let params = VoiceParams::conversational();
 
-for token in ["Hello ", "there! ", "How ", "can I help?"] {
-    for sentence in buf.push(token) {
-        // Synthesize ahead on a bounded worker thread:
-        for chunk in engine.stream_background(&sentence, params.clone(), 4)? {
-            let chunk = chunk?;
-            let _samples = chunk.samples;
-        }
+// Push tokens from a producer and read ordered PCM chunks as sentences complete:
+let (writer, reader) = engine.live_stream(params.clone())?.split();
+std::thread::spawn(move || {
+    for token in ["Hello ", "there! ", "How ", "can I help?"] {
+        let _ = writer.push_text(token);
     }
+    writer.finish();
+});
+for chunk in reader {
+    let chunk = chunk?;
+    let _samples = chunk.samples;
 }
 
+// Or stream tokens straight to OS speakers with instant barge-in stop():
 #[cfg(feature = "playback")]
 {
-    let handle = engine.speak_async("Interruptible greeting.", params)?;
-    // Later, on user barge-in:
-    handle.stop();
+    let live = engine.live_playback(params)?;
+    live.push_text("Interruptible streaming ")?;
+    live.push_text("response.")?;
+    live.finish()?; // or call `live.stop()` anytime for instant barge-in
 }
 # Ok(())
 # }
 ```
+
+### Cross-Platform Audio Support
+
+Opt-in speaker playback (`features = ["playback"]`) uses `rodio` / `cpal` (MIT / Apache-2.0):
+
+- **Windows:** Native WASAPI (no extra system packages required)
+- **macOS:** Native CoreAudio (no extra system packages required)
+- **Linux:** ALSA / PulseAudio / PipeWire (requires `libasound2-dev` + `pkg-config` at build time when `playback` is enabled; core synthesis without `playback` needs zero audio system dependencies)
 
 ## Swapping in Custom-Trained Weights Later
 
