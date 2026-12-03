@@ -169,4 +169,24 @@ mod tests {
         let oov_acronym = g2p.phonemize("ZQW", Dialect::EnUs).unwrap();
         assert!(!oov_acronym.contains('❓') && oov_acronym.contains("dˈʌbᵊlju"));
     }
+
+    #[test]
+    fn normalized_real_world_prose_produces_clean_phonemes() {
+        use crate::text::{DefaultNormalizer, TextNormalizer};
+
+        let norm = DefaultNormalizer::new();
+        let g2p = MisakiPhonemizer::new();
+        let normalized = norm.normalize(
+            "On 2026-12-02 at 9:00 AM, check https://github.com/JazzplayerL9/cadenzia — 24kHz, 16GB, -18dB, 72°F.",
+        );
+        let phonemes = g2p.phonemize(&normalized, Dialect::EnUs).unwrap();
+        assert!(
+            !phonemes.contains('❓'),
+            "unexpected unknown marker in '{phonemes}' (from '{normalized}')"
+        );
+        let am = g2p.phonemize("9 A.M.", Dialect::EnUs).unwrap();
+        assert!(!am.contains('❓') && !am.is_empty());
+        let pm = g2p.phonemize("3 45 P.M.", Dialect::EnUs).unwrap();
+        assert!(!pm.contains('❓') && !pm.is_empty());
+    }
 }

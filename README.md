@@ -65,6 +65,16 @@ fn main() -> cadenzia::Result<()> {
 | `target_rms_db` | `Some(-18.0)` | RMS loudness normalization + soft limiter (`None` disables) |
 | `dialect` | Auto | Inferred from voice prefix (`b*` -> `EnGb`, else `EnUs`), or overridden |
 
+## Real-World Text Normalization & Inline Pauses
+
+`DefaultNormalizer` prepares messy real-world input automatically in pure Rust before phonemization:
+
+- **Markdown cleanup:** Strips headings, bold/italic markers, inline code, links, images, blockquotes, and bullets (preserving `[word](/ipa/)` phoneme overrides and `[pause:...]` tags).
+- **Dates & times:** Expands `2026-12-02`, `12/02/2026`, `Dec 2, 2026`, `9:00 AM`, `3:45 PM`, and `14:30`.
+- **Units & ranges:** Expands `24kHz`, `16GB`, `50ms`, `-18dB`, `72°F`, `22°C`, `100Mbps`, `65mph`, `50%`, and `10-20`.
+- **URLs & emails:** Converts `https://github.com/JazzplayerL9/cadenzia` and `hello@cadenzia.dev` into natural spoken form.
+- **Inline pauses:** Insert `[pause:400ms]` or `[pause:0.5s]` anywhere in text for explicit breathing room (independent of `pause_scale`).
+
 ## Running the CLI Example
 
 Download the Apache-2.0 Kokoro v1.0 int8 model (~88 MB) and voices bundle (~27 MB) into `models/` (gitignored):

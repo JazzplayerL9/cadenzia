@@ -324,7 +324,7 @@ impl TtsEngine {
                 append_with_crossfade(&mut combined, &raw, crossfade_samples);
             }
 
-            pending_pause_ms = chunk.trailing_pause.base_millis() * params.pause_scale;
+            pending_pause_ms = chunk.trailing_pause.effective_millis(params.pause_scale);
         }
 
         if !produced_audio || combined.is_empty() {
@@ -422,7 +422,9 @@ impl Iterator for SynthesisStream<'_> {
             }
 
             normalize_and_limit(&mut samples, self.params.target_rms_db);
-            let pause_ms = chunk.trailing_pause.base_millis() * self.params.pause_scale;
+            let pause_ms = chunk
+                .trailing_pause
+                .effective_millis(self.params.pause_scale);
             append_pause(&mut samples, sample_rate, pause_ms);
 
             let index = self.next_index;
@@ -532,5 +534,21 @@ mod tests {
             engine.synthesize("Hello world.", &bad_voice),
             Err(CadenziaError::VoiceNotFound(_))
         ));
+    }
+
+    #[test]
+    fn custom_inline_pause_honored_regardless_of_pause_scale() {
+        let engine = mock_engine();
+        let params = VoiceParams::new("af_heart").pause_scale(0.0);
+
+        let base = engine.synthesize("Hello world", &params).unwrap();
+        let paused = engine
+            .synthesize("Hello [pause:500ms] world", &params)
+            .unwrap();
+        let diff_secs = paused.duration_secs() - base.duration_secs();
+        assert!(
+            (0.45..=0.60).contains(&diff_secs),
+            "expected ~0.50s pause delta, got {diff_secs:.3}s"
+        );
     }
 }
