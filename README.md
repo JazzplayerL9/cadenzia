@@ -99,6 +99,9 @@ cargo run --release --example speak -- \
 # Stream directly to speakers with low time-to-first-audio:
 cargo run --release --features playback --example speak -- \
   --voice af_heart --play "Hello from Cadenzia!"
+
+# Run the 12-case voice realism, G2P, and RTF QA benchmark (optionally saving WAVs):
+cargo run --release --example qa_suite -- --out-dir models/qa
 ```
 
 Or enable the `download` feature in your app and call `TtsEngine::builder().auto_download().build()` to fetch and SHA-256-verify the Apache-2.0 assets into your platform cache directory automatically.

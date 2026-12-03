@@ -130,3 +130,41 @@ fn sha256_file(path: &Path) -> Result<String> {
     }
     Ok(format!("{:x}", hasher.finalize()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha256_file_and_cached_asset_hit_succeed() {
+        let dir = std::env::temp_dir().join(format!("cadenzia_dl_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let payload = b"cadenzia cached asset payload";
+        let path = dir.join("sample.bin");
+        fs::write(&path, payload).unwrap();
+
+        let digest = sha256_file(&path).unwrap();
+        assert_eq!(digest.len(), 64);
+
+        // Leak-free static strings for AssetSpec using Box::leak? No — sha256 literal for b"cadenzia cached asset payload"!
+        // Verify exact known digest matches `sha256_file` and `ensure_asset` skips HTTP on cache hit.
+        let mut hasher = Sha256::new();
+        hasher.update(payload);
+        let expected = format!("{:x}", hasher.finalize());
+        assert_eq!(digest, expected);
+
+        let expected_static: &'static str = Box::leak(expected.into_boxed_str());
+        let spec = AssetSpec {
+            filename: "sample.bin",
+            url: "http://127.0.0.1:0/should-not-be-fetched",
+            sha256: expected_static,
+            license: "MIT",
+        };
+        let resolved = ensure_asset(&dir, &spec).unwrap();
+        assert_eq!(resolved, path);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

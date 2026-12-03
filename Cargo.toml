@@ -6,8 +6,11 @@ license = "MIT"
 description = "Fast, local, zero-GPL Rust text-to-speech library."
 authors = ["Zach Jones <jazzplayerl9@gmail.com>"]
 repository = "https://github.com/JazzplayerL9/cadenzia"
+documentation = "https://docs.rs/cadenzia"
+readme = "README.md"
 keywords = ["tts", "speech", "audio", "kokoro", "onnx"]
 categories = ["multimedia::audio", "science"]
+exclude = ["/models", "/.github", "*.onnx", "*.bin", "*.wav"]
 
 [features]
 default = ["backend-ort", "wav"]
@@ -30,6 +33,11 @@ rodio = { version = "0.23", default-features = false, features = ["playback"], o
 [[example]]
 name = "speak"
 path = "examples/speak.rs"
+required-features = ["backend-ort", "wav"]
+
+[[example]]
+name = "qa_suite"
+path = "examples/qa_suite.rs"
 required-features = ["backend-ort", "wav"]
 
 [lints.rust]
