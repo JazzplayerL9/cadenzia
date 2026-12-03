@@ -46,11 +46,14 @@ pub use audio::{AudioBuffer, AudioChunk};
 pub use backend::AcousticBackend;
 #[cfg(feature = "backend-ort")]
 pub use backend::KokoroOnnxBackend;
-pub use engine::{SynthesisStream, TtsEngine, TtsEngineBuilder};
+pub use engine::{
+    BackgroundStream, OwnedSynthesisStream, StreamCancelHandle, SynthesisStream, TtsEngine,
+    TtsEngineBuilder,
+};
 pub use error::{CadenziaError, Result};
 pub use g2p::{Dialect, MisakiPhonemizer, Phonemizer};
 pub use oov::EnglishOovFallback;
 #[cfg(feature = "playback")]
-pub use playback::AudioPlayer;
-pub use text::{DefaultNormalizer, PauseKind, TextChunk, TextNormalizer};
+pub use playback::{AudioPlayer, PlaybackHandle};
+pub use text::{DefaultNormalizer, PauseKind, TextChunk, TextNormalizer, TextStreamBuffer};
 pub use voice::{STYLE_DIM, VoiceData, VoiceParams, VoiceStore};

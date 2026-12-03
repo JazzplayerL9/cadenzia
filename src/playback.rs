@@ -2,23 +2,29 @@
 
 use std::fmt;
 use std::num::NonZero;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rodio::buffer::SamplesBuffer;
 use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player};
 
 use crate::audio::{AudioBuffer, AudioChunk};
+use crate::engine::StreamCancelHandle;
 use crate::error::{CadenziaError, Result};
 
 /// Streaming audio output player for playing synthesized PCM directly through the system speakers.
 pub struct AudioPlayer {
-    _sink: MixerDeviceSink,
-    player: Player,
+    sink: MixerDeviceSink,
+    player: Arc<Player>,
+    generation: Arc<AtomicU64>,
 }
 
 impl fmt::Debug for AudioPlayer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AudioPlayer")
             .field("empty", &self.is_empty())
+            .field("queued_len", &self.queued_len())
+            .field("paused", &self.is_paused())
             .finish()
     }
 }
@@ -34,23 +40,17 @@ impl AudioPlayer {
         let mut sink = DeviceSinkBuilder::open_default_sink()
             .map_err(|e| CadenziaError::Audio(format!("failed to open default audio sink: {e}")))?;
         sink.log_on_drop(false);
-        let player = Player::connect_new(sink.mixer());
+        let player = Arc::new(Player::connect_new(sink.mixer()));
         Ok(Self {
-            _sink: sink,
+            sink,
             player,
+            generation: Arc::new(AtomicU64::new(0)),
         })
     }
 
     /// Enqueues mono `f32` PCM samples at `sample_rate` Hz for sequential playback.
     pub fn enqueue_samples(&self, samples: Vec<f32>, sample_rate: u32) {
-        if samples.is_empty() {
-            return;
-        }
-        let Some(rate) = NonZero::new(sample_rate) else {
-            return;
-        };
-        let source = SamplesBuffer::new(NonZero::<u16>::MIN, rate, samples);
-        self.player.append(source);
+        enqueue_on_player(&self.player, samples, sample_rate);
     }
 
     /// Enqueues a complete [`AudioBuffer`] for playback.
@@ -68,6 +68,12 @@ impl AudioPlayer {
         self.player.set_volume(volume);
     }
 
+    /// Returns the current playback volume multiplier.
+    #[must_use]
+    pub fn volume(&self) -> f32 {
+        self.player.volume()
+    }
+
     /// Pauses audio playback.
     pub fn pause(&self) {
         self.player.pause();
@@ -78,9 +84,27 @@ impl AudioPlayer {
         self.player.play();
     }
 
-    /// Stops playback and clears the queue.
+    /// Returns `true` when playback is currently paused.
+    #[must_use]
+    pub fn is_paused(&self) -> bool {
+        self.player.is_paused()
+    }
+
+    /// Stops playback, clears the queue, and invalidates any in-flight async streams.
     pub fn stop(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
         self.player.stop();
+    }
+
+    /// Skips the currently playing audio chunk, advancing immediately to the next queued chunk.
+    pub fn skip_one(&self) {
+        self.player.skip_one();
+    }
+
+    /// Returns the number of chunks currently queued in the playback mixer.
+    #[must_use]
+    pub fn queued_len(&self) -> usize {
+        self.player.len()
     }
 
     /// Returns `true` when no audio buffers remain in the playback queue.
@@ -92,5 +116,144 @@ impl AudioPlayer {
     /// Blocks the current thread until all queued audio finishes playing.
     pub fn sleep_until_end(&self) {
         self.player.sleep_until_end();
+    }
+
+    pub(crate) fn shared_player(&self) -> Arc<Player> {
+        Arc::clone(&self.player)
+    }
+
+    pub(crate) fn generation_handle(&self) -> (Arc<AtomicU64>, u64) {
+        let current = self.generation.load(Ordering::SeqCst);
+        (Arc::clone(&self.generation), current)
+    }
+
+    pub(crate) fn into_parts(self) -> (MixerDeviceSink, Arc<Player>, Arc<AtomicU64>) {
+        (self.sink, self.player, self.generation)
+    }
+}
+
+pub(crate) fn enqueue_on_player(player: &Player, samples: Vec<f32>, sample_rate: u32) {
+    if samples.is_empty() {
+        return;
+    }
+    let Some(rate) = NonZero::new(sample_rate) else {
+        return;
+    };
+    let source = SamplesBuffer::new(NonZero::<u16>::MIN, rate, samples);
+    player.append(source);
+}
+
+/// Non-blocking handle for controlling an active background speech playback task.
+///
+/// Dropping a handle created by [`TtsEngine::speak_async`](crate::TtsEngine::speak_async)
+/// cancels synthesis and stops audio playback cleanly. Dropping a handle created by
+/// [`TtsEngine::speak_to_async`](crate::TtsEngine::speak_to_async) cancels remaining
+/// synthesis while leaving the shared [`AudioPlayer`] usable for new utterances.
+pub struct PlaybackHandle {
+    owned_sink: Option<MixerDeviceSink>,
+    player: Arc<Player>,
+    generation: Arc<AtomicU64>,
+    cancel: StreamCancelHandle,
+    synth_done: Arc<AtomicBool>,
+    join: Option<std::thread::JoinHandle<Result<()>>>,
+}
+
+impl fmt::Debug for PlaybackHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlaybackHandle")
+            .field("finished", &self.is_finished())
+            .field("paused", &self.is_paused())
+            .field("cancelled", &self.cancel.is_cancelled())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PlaybackHandle {
+    pub(crate) const fn new(
+        owned_sink: Option<MixerDeviceSink>,
+        player: Arc<Player>,
+        generation: Arc<AtomicU64>,
+        cancel: StreamCancelHandle,
+        synth_done: Arc<AtomicBool>,
+        join: std::thread::JoinHandle<Result<()>>,
+    ) -> Self {
+        Self {
+            owned_sink,
+            player,
+            generation,
+            cancel,
+            synth_done,
+            join: Some(join),
+        }
+    }
+
+    /// Pauses audio playback.
+    pub fn pause(&self) {
+        self.player.pause();
+    }
+
+    /// Resumes paused audio playback.
+    pub fn resume(&self) {
+        self.player.play();
+    }
+
+    /// Returns `true` when playback is currently paused.
+    #[must_use]
+    pub fn is_paused(&self) -> bool {
+        self.player.is_paused()
+    }
+
+    /// Sets playback volume multiplier (`1.0` is unity gain).
+    pub fn set_volume(&self, volume: f32) {
+        self.player.set_volume(volume);
+    }
+
+    /// Returns the current playback volume multiplier.
+    #[must_use]
+    pub fn volume(&self) -> f32 {
+        self.player.volume()
+    }
+
+    /// Immediately cancels remaining synthesis and clears queued audio for barge-in.
+    pub fn stop(&self) {
+        self.cancel.cancel();
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.player.stop();
+    }
+
+    /// Returns `true` once synthesis has finished and all queued audio has played out.
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        self.synth_done.load(Ordering::Acquire) && self.player.empty()
+    }
+
+    /// Blocks until synthesis completes and all queued audio finishes playing.
+    ///
+    /// # Errors
+    ///
+    /// Returns any synthesis error produced on the background worker thread, or
+    /// [`CadenziaError::Audio`] if the worker thread panicked.
+    pub fn wait(mut self) -> Result<()> {
+        let join_res = if let Some(handle) = self.join.take() {
+            handle.join().map_err(|_panic_payload| {
+                CadenziaError::Audio("playback synthesis thread panicked".into())
+            })?
+        } else {
+            Ok(())
+        };
+        if !self.cancel.is_cancelled() && join_res.is_ok() {
+            self.player.sleep_until_end();
+        }
+        join_res
+    }
+}
+
+impl Drop for PlaybackHandle {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        if self.owned_sink.is_some() {
+            self.generation.fetch_add(1, Ordering::SeqCst);
+            self.player.stop();
+        }
     }
 }

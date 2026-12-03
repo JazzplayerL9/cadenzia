@@ -1,5 +1,10 @@
 # Cadenzia
 
+[![Crates.io](https://img.shields.io/crates/v/cadenzia.svg)](https://crates.io/crates/cadenzia)
+[![Docs.rs](https://docs.rs/cadenzia/badge.svg)](https://docs.rs/cadenzia)
+[![CI](https://github.com/JazzplayerL9/cadenzia/actions/workflows/ci.yml/badge.svg)](https://github.com/JazzplayerL9/cadenzia/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 **Fast, local, zero-GPL Rust text-to-speech library.**
 
 Cadenzia provides an ergonomic single-crate Rust API for local neural speech synthesis on CPU—with **no Python runtime**, **no `espeak-ng` GPL dependencies**, and a decoupled trait architecture ready for custom-trained models.
@@ -61,7 +66,7 @@ fn main() -> cadenzia::Result<()> {
 | `speed` | `1.0` | Native model speaking rate (`0.25..=3.0`) |
 | `pause_scale` | `1.0` | Scales clause (120 ms), sentence (280 ms), and paragraph (520 ms) pauses |
 | `crossfade_ms` | `10.0` | Equal-power cosine crossfade between adjacent chunks |
-| `trim_silence` | `true` | Trims dead-air margins per chunk with 5 ms edge fades |
+| `trim_silence` | `true` | Trims dead-air margins per chunk with asymmetric edge fades (6 ms in / 14 ms out) and a 22 ms margin |
 | `target_rms_db` | `Some(-18.0)` | RMS loudness normalization + soft limiter (`None` disables) |
 | `dialect` | Auto | Inferred from voice prefix (`b*` -> `EnGb`, else `EnUs`), or overridden |
 
@@ -102,11 +107,46 @@ cargo run --release --example speak -- \
 cargo run --release --features playback --example speak -- \
   --voice af_heart --play "Hello from Cadenzia!"
 
-# Run the 12-case voice realism, G2P, and RTF QA benchmark (optionally saving WAVs):
+# Interactive REPL / token-by-token LLM streaming demo:
+cargo run --release --features playback --example live_stream -- --demo
+
+# Run the 13-case voice realism, G2P, and RTF QA benchmark (optionally saving WAVs):
 cargo run --release --example qa_suite -- --out-dir models/qa
 ```
 
-Or enable the `download` feature in your app and call `TtsEngine::builder().auto_download().build()` (or pass `--auto-download` to `speak`) to fetch and SHA-256-verify the Apache-2.0 assets into your platform cache directory automatically.
+Or enable the `download` feature in your app and call `TtsEngine::builder().auto_download().build()` (or pass `--auto-download` to `speak` or `live_stream`) to fetch and SHA-256-verify the Apache-2.0 assets into your platform cache directory automatically.
+
+## Real-Time Streaming & Barge-In Playback
+
+For conversational agents or streaming LLM token deltas, buffer incoming text fragments with `TextStreamBuffer`, synthesize ahead of playback via `stream_background`, or speak asynchronously with instant barge-in cancellation via `PlaybackHandle`:
+
+```rust
+use std::sync::Arc;
+use cadenzia::{TextStreamBuffer, TtsEngine, VoiceParams};
+
+# fn demo(engine: Arc<TtsEngine>) -> cadenzia::Result<()> {
+let mut buf = TextStreamBuffer::new();
+let params = VoiceParams::conversational();
+
+for token in ["Hello ", "there! ", "How ", "can I help?"] {
+    for sentence in buf.push(token) {
+        // Synthesize ahead on a bounded worker thread:
+        for chunk in engine.stream_background(&sentence, params.clone(), 4)? {
+            let chunk = chunk?;
+            let _samples = chunk.samples;
+        }
+    }
+}
+
+#[cfg(feature = "playback")]
+{
+    let handle = engine.speak_async("Interruptible greeting.", params)?;
+    // Later, on user barge-in:
+    handle.stop();
+}
+# Ok(())
+# }
+```
 
 ## Swapping in Custom-Trained Weights Later
 

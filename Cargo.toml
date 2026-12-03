@@ -2,6 +2,7 @@
 name = "cadenzia"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 license = "MIT"
 description = "Fast, local, zero-GPL Rust text-to-speech library."
 authors = ["Zach Jones <jazzplayerl9@gmail.com>"]
@@ -11,6 +12,9 @@ readme = "README.md"
 keywords = ["tts", "speech", "audio", "kokoro", "onnx"]
 categories = ["multimedia::audio", "science"]
 exclude = ["/models", "/.github", "*.onnx", "*.bin", "*.wav"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 default = ["backend-ort", "wav"]
@@ -39,6 +43,11 @@ required-features = ["backend-ort", "wav"]
 name = "qa_suite"
 path = "examples/qa_suite.rs"
 required-features = ["backend-ort", "wav"]
+
+[[example]]
+name = "live_stream"
+path = "examples/live_stream.rs"
+required-features = ["backend-ort"]
 
 [lints.rust]
 unsafe_code = "forbid"

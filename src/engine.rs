@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
 
 use crate::audio::{
     AudioBuffer, AudioChunk, append_pause, append_with_crossfade, normalize_and_limit, trim_silence,
@@ -382,15 +384,7 @@ impl TtsEngine {
         text: &'a str,
         params: &'a VoiceParams,
     ) -> Result<SynthesisStream<'a>> {
-        params.validate()?;
-        // Validate the primary and blended voice names up front before iterating.
-        let _ = self.voices.resolve_style(params, 1)?;
-
-        let normalized = self.normalizer.normalize(text);
-        let chunks = chunk_text(&normalized, self.max_chunk_chars);
-        if chunks.is_empty() {
-            return Err(CadenziaError::EmptyInput);
-        }
+        let chunks = self.prepare_chunks(text, params)?;
 
         Ok(SynthesisStream {
             engine: self,
@@ -399,6 +393,64 @@ impl TtsEngine {
             next_index: 0,
             yielded_any: false,
         })
+    }
+
+    /// Creates an owned, `'static`, cancellable synthesis iterator backed by `Arc<Self>`.
+    ///
+    /// Ideal for moving synthesis onto a background worker thread or async task.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::EmptyInput`], [`CadenziaError::InvalidParameter`], or
+    /// [`CadenziaError::VoiceNotFound`] if the text or voice configuration is invalid.
+    pub fn stream_owned(
+        self: &Arc<Self>,
+        text: &str,
+        params: VoiceParams,
+    ) -> Result<OwnedSynthesisStream> {
+        let chunks = self.prepare_chunks(text, &params)?;
+
+        Ok(OwnedSynthesisStream {
+            engine: Arc::clone(self),
+            params,
+            chunks: chunks.into_iter(),
+            next_index: 0,
+            yielded_any: false,
+            cancelled: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    /// Spawns a bounded background synthesis worker thread (`cadenzia-synth`) so chunks
+    /// synthesize ahead of playback consumption while remaining cooperately cancellable.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::EmptyInput`], [`CadenziaError::InvalidParameter`],
+    /// [`CadenziaError::VoiceNotFound`], or [`CadenziaError::Inference`] if preparation
+    /// fails or the worker thread cannot be spawned.
+    pub fn stream_background(
+        self: &Arc<Self>,
+        text: &str,
+        params: VoiceParams,
+        buffer_chunks: usize,
+    ) -> Result<BackgroundStream> {
+        let owned = self.stream_owned(text, params)?;
+        let cancel = owned.cancel_handle();
+        let cancel_worker = cancel.clone();
+        let (tx, rx) = mpsc::sync_channel(buffer_chunks.max(1));
+
+        thread::Builder::new()
+            .name("cadenzia-synth".into())
+            .spawn(move || {
+                for item in owned {
+                    if cancel_worker.is_cancelled() || tx.send(item).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| CadenziaError::Inference(format!("failed to spawn synth thread: {e}")))?;
+
+        Ok(BackgroundStream { rx, cancel })
     }
 
     /// Streams synthesized audio chunks into an existing [`AudioPlayer`](crate::AudioPlayer)
@@ -421,6 +473,27 @@ impl TtsEngine {
         Ok(())
     }
 
+    /// Starts non-blocking background synthesis into an existing
+    /// [`AudioPlayer`](crate::AudioPlayer) and returns a [`PlaybackHandle`](crate::PlaybackHandle)
+    /// supporting pause, volume, and instant barge-in cancellation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the text or voice parameters are invalid or if spawning the
+    /// background playback worker fails.
+    #[cfg(feature = "playback")]
+    pub fn speak_to_async(
+        self: &Arc<Self>,
+        player: &crate::playback::AudioPlayer,
+        text: &str,
+        params: VoiceParams,
+    ) -> Result<crate::playback::PlaybackHandle> {
+        let owned = self.stream_owned(text, params)?;
+        let shared_player = player.shared_player();
+        let (gen_arc, expected_gen) = player.generation_handle();
+        spawn_playback_worker(None, shared_player, gen_arc, expected_gen, owned)
+    }
+
     /// Synthesizes `text` and streams it to the default system speakers, blocking until finished.
     ///
     /// # Errors
@@ -433,6 +506,97 @@ impl TtsEngine {
         self.speak_to(&player, text, params)?;
         player.sleep_until_end();
         Ok(())
+    }
+
+    /// Opens the default OS speaker device and starts non-blocking background synthesis
+    /// and playback, returning a [`PlaybackHandle`](crate::PlaybackHandle).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::Audio`] if no default playback device is available, or an
+    /// error if text/voice validation or spawning the background worker fails.
+    #[cfg(feature = "playback")]
+    pub fn speak_async(
+        self: &Arc<Self>,
+        text: &str,
+        params: VoiceParams,
+    ) -> Result<crate::playback::PlaybackHandle> {
+        let owned = self.stream_owned(text, params)?;
+        let player = crate::playback::AudioPlayer::try_default()?;
+        let (sink, shared_player, gen_arc) = player.into_parts();
+        let expected_gen = gen_arc.load(Ordering::SeqCst);
+        spawn_playback_worker(Some(sink), shared_player, gen_arc, expected_gen, owned)
+    }
+
+    fn prepare_chunks(&self, text: &str, params: &VoiceParams) -> Result<Vec<TextChunk>> {
+        params.validate()?;
+        // Validate the primary and blended voice names up front before iterating.
+        let _ = self.voices.resolve_style(params, 1)?;
+
+        let normalized = self.normalizer.normalize(text);
+        let chunks = chunk_text(&normalized, self.max_chunk_chars);
+        if chunks.is_empty() {
+            return Err(CadenziaError::EmptyInput);
+        }
+        Ok(chunks)
+    }
+
+    fn next_synthesized_chunk(
+        &self,
+        params: &VoiceParams,
+        chunks: &mut std::vec::IntoIter<TextChunk>,
+        next_index: &mut usize,
+        yielded_any: &mut bool,
+        cancel: Option<&AtomicBool>,
+    ) -> Option<Result<AudioChunk>> {
+        let sample_rate = self.backend.sample_rate();
+
+        for chunk in chunks.by_ref() {
+            if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+                return None;
+            }
+
+            let mut samples = match self.synthesize_chunk_samples(&chunk.text, params) {
+                Ok(s) => s,
+                Err(e) => return Some(Err(e)),
+            };
+
+            if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+                return None;
+            }
+
+            if samples.is_empty() {
+                continue;
+            }
+
+            if params.trim_silence {
+                samples = trim_silence(&samples, sample_rate, 0.003, 22.0);
+                if samples.is_empty() {
+                    continue;
+                }
+            }
+
+            normalize_and_limit(&mut samples, params.target_rms_db);
+            let pause_ms = chunk.trailing_pause.effective_millis(params.pause_scale);
+            append_pause(&mut samples, sample_rate, pause_ms);
+
+            let index = *next_index;
+            *next_index += 1;
+            *yielded_any = true;
+
+            return Some(Ok(AudioChunk {
+                samples,
+                sample_rate,
+                text: chunk.text,
+                index,
+            }));
+        }
+
+        if !*yielded_any && !cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+            *yielded_any = true;
+            return Some(Err(CadenziaError::EmptyInput));
+        }
+        None
     }
 
     fn synthesize_chunk_samples(&self, text: &str, params: &VoiceParams) -> Result<Vec<f32>> {
@@ -478,52 +642,200 @@ impl Iterator for SynthesisStream<'_> {
     type Item = Result<AudioChunk>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let sample_rate = self.engine.backend.sample_rate();
-
-        for chunk in self.chunks.by_ref() {
-            let mut samples = match self
-                .engine
-                .synthesize_chunk_samples(&chunk.text, self.params)
-            {
-                Ok(s) => s,
-                Err(e) => return Some(Err(e)),
-            };
-
-            if samples.is_empty() {
-                continue;
-            }
-
-            if self.params.trim_silence {
-                samples = trim_silence(&samples, sample_rate, 0.003, 22.0);
-                if samples.is_empty() {
-                    continue;
-                }
-            }
-
-            normalize_and_limit(&mut samples, self.params.target_rms_db);
-            let pause_ms = chunk
-                .trailing_pause
-                .effective_millis(self.params.pause_scale);
-            append_pause(&mut samples, sample_rate, pause_ms);
-
-            let index = self.next_index;
-            self.next_index += 1;
-            self.yielded_any = true;
-
-            return Some(Ok(AudioChunk {
-                samples,
-                sample_rate,
-                text: chunk.text,
-                index,
-            }));
-        }
-
-        if !self.yielded_any {
-            self.yielded_any = true;
-            return Some(Err(CadenziaError::EmptyInput));
-        }
-        None
+        self.engine.next_synthesized_chunk(
+            self.params,
+            &mut self.chunks,
+            &mut self.next_index,
+            &mut self.yielded_any,
+            None,
+        )
     }
+}
+
+/// Cooperative cancellation handle for streaming synthesis or playback.
+#[derive(Debug, Clone)]
+pub struct StreamCancelHandle {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl StreamCancelHandle {
+    /// Signals the associated stream or playback task to stop as soon as possible.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    /// Returns `true` if cancellation has been requested.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+}
+
+/// Owned, `'static`, cancellable synthesis iterator backed by `Arc<TtsEngine>`.
+pub struct OwnedSynthesisStream {
+    engine: Arc<TtsEngine>,
+    params: VoiceParams,
+    chunks: std::vec::IntoIter<TextChunk>,
+    next_index: usize,
+    yielded_any: bool,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl fmt::Debug for OwnedSynthesisStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OwnedSynthesisStream")
+            .field("next_index", &self.next_index)
+            .field("remaining_chunks", &self.chunks.len())
+            .field("cancelled", &self.cancelled.load(Ordering::SeqCst))
+            .finish_non_exhaustive()
+    }
+}
+
+impl OwnedSynthesisStream {
+    /// Returns a cloneable handle to cooperatively cancel this stream.
+    #[must_use]
+    pub fn cancel_handle(&self) -> StreamCancelHandle {
+        StreamCancelHandle {
+            cancelled: Arc::clone(&self.cancelled),
+        }
+    }
+
+    /// Cooperatively cancels this stream so subsequent iterations yield `None`.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Iterator for OwnedSynthesisStream {
+    type Item = Result<AudioChunk>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.engine.next_synthesized_chunk(
+            &self.params,
+            &mut self.chunks,
+            &mut self.next_index,
+            &mut self.yielded_any,
+            Some(&self.cancelled),
+        )
+    }
+}
+
+/// Bounded background synthesis stream backed by a dedicated worker thread.
+///
+/// Dropping the stream automatically signals the background worker to stop.
+pub struct BackgroundStream {
+    rx: mpsc::Receiver<Result<AudioChunk>>,
+    cancel: StreamCancelHandle,
+}
+
+impl fmt::Debug for BackgroundStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BackgroundStream")
+            .field("cancelled", &self.cancel.is_cancelled())
+            .finish_non_exhaustive()
+    }
+}
+
+impl BackgroundStream {
+    /// Returns a cloneable handle to cooperatively cancel background synthesis.
+    #[must_use]
+    pub fn cancel_handle(&self) -> StreamCancelHandle {
+        self.cancel.clone()
+    }
+
+    /// Signals the background synthesis worker to stop.
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    /// Blocks until the next synthesized chunk is ready, or returns `None` when finished.
+    #[must_use]
+    pub fn recv(&self) -> Option<Result<AudioChunk>> {
+        self.rx.recv().ok()
+    }
+
+    /// Attempts to receive the next synthesized chunk without blocking.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`mpsc::TryRecvError::Empty`] if no chunk is ready yet, or
+    /// [`mpsc::TryRecvError::Disconnected`] when background synthesis has finished.
+    pub fn try_recv(&self) -> std::result::Result<Result<AudioChunk>, mpsc::TryRecvError> {
+        self.rx.try_recv()
+    }
+}
+
+impl Iterator for BackgroundStream {
+    type Item = Result<AudioChunk>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.recv()
+    }
+}
+
+impl Drop for BackgroundStream {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+#[cfg(feature = "playback")]
+struct DoneFlagGuard(Arc<AtomicBool>);
+
+#[cfg(feature = "playback")]
+impl Drop for DoneFlagGuard {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+#[cfg(feature = "playback")]
+fn spawn_playback_worker(
+    owned_sink: Option<rodio::MixerDeviceSink>,
+    shared_player: Arc<rodio::Player>,
+    gen_arc: Arc<std::sync::atomic::AtomicU64>,
+    expected_gen: u64,
+    owned: OwnedSynthesisStream,
+) -> Result<crate::playback::PlaybackHandle> {
+    let cancel = owned.cancel_handle();
+    let cancel_worker = cancel.clone();
+    let synth_done = Arc::new(AtomicBool::new(false));
+    let synth_done_worker = Arc::clone(&synth_done);
+    let player_worker = Arc::clone(&shared_player);
+    let gen_worker = Arc::clone(&gen_arc);
+
+    let join = thread::Builder::new()
+        .name("cadenzia-play".into())
+        .spawn(move || {
+            let _done_guard = DoneFlagGuard(synth_done_worker);
+            for chunk_res in owned {
+                if cancel_worker.is_cancelled() || gen_worker.load(Ordering::SeqCst) != expected_gen
+                {
+                    break;
+                }
+                let chunk = chunk_res?;
+                if cancel_worker.is_cancelled() || gen_worker.load(Ordering::SeqCst) != expected_gen
+                {
+                    break;
+                }
+                crate::playback::enqueue_on_player(
+                    &player_worker,
+                    chunk.samples,
+                    chunk.sample_rate,
+                );
+            }
+            Ok(())
+        })
+        .map_err(|e| CadenziaError::Audio(format!("failed to spawn playback thread: {e}")))?;
+
+    Ok(crate::playback::PlaybackHandle::new(
+        owned_sink,
+        shared_player,
+        gen_arc,
+        cancel,
+        synth_done,
+        join,
+    ))
 }
 
 #[cfg(test)]
@@ -629,5 +941,57 @@ mod tests {
             (0.45..=0.60).contains(&diff_secs),
             "expected ~0.50s pause delta, got {diff_secs:.3}s"
         );
+    }
+
+    #[test]
+    fn send_sync_stream_types_compile() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        fn assert_send<T: Send>() {}
+
+        assert_send_sync::<TtsEngine>();
+        assert_send_sync::<AudioBuffer>();
+        assert_send_sync::<AudioChunk>();
+        assert_send_sync::<VoiceParams>();
+        assert_send_sync::<StreamCancelHandle>();
+        assert_send_sync::<crate::text::TextStreamBuffer>();
+        assert_send::<OwnedSynthesisStream>();
+        assert_send::<BackgroundStream>();
+    }
+
+    #[test]
+    fn owned_and_background_streams_yield_and_cancel_cleanly() {
+        let engine = Arc::new(mock_engine());
+        let params = VoiceParams::new("af_heart");
+
+        let mut owned = engine
+            .stream_owned(
+                "First sentence here. Second sentence here. Third sentence here.",
+                params.clone(),
+            )
+            .unwrap();
+        let first = owned.next().unwrap().unwrap();
+        assert_eq!(first.index, 0);
+        owned.cancel();
+        assert!(owned.next().is_none());
+
+        let bg = engine
+            .stream_background(
+                "Sentence one. Sentence two. Sentence three.",
+                params.clone(),
+                2,
+            )
+            .unwrap();
+        let all: Vec<AudioChunk> = bg.collect::<Result<Vec<_>>>().unwrap();
+        assert_eq!(all.len(), 3);
+
+        let bg_cancel = engine
+            .stream_background("Alpha. Beta. Gamma. Delta.", params, 1)
+            .unwrap();
+        let handle = bg_cancel.cancel_handle();
+        let first_bg = bg_cancel.recv().unwrap().unwrap();
+        assert_eq!(first_bg.index, 0);
+        handle.cancel();
+        assert!(handle.is_cancelled());
+        drop(bg_cancel);
     }
 }

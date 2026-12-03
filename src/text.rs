@@ -1647,6 +1647,258 @@ fn split_by_words(text: &str, max_chars: usize, end_pause: PauseKind, out: &mut 
     }
 }
 
+// ---------------------------------------------------------------------------
+// Incremental token/fragment stream buffer
+// ---------------------------------------------------------------------------
+
+/// Accumulates streamed text fragments (such as LLM token deltas) and emits
+/// complete, speakable clauses or sentences as soon as safe boundaries arrive.
+#[derive(Debug, Clone)]
+pub struct TextStreamBuffer {
+    pending: String,
+    max_chunk_chars: usize,
+}
+
+impl TextStreamBuffer {
+    /// Creates an incremental stream buffer using [`DEFAULT_MAX_CHUNK_CHARS`].
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            pending: String::new(),
+            max_chunk_chars: DEFAULT_MAX_CHUNK_CHARS,
+        }
+    }
+
+    /// Creates an incremental stream buffer with a custom maximum clause length.
+    #[must_use]
+    pub const fn with_max_chunk_chars(max_chars: usize) -> Self {
+        let bounded = if max_chars < 40 { 40 } else { max_chars };
+        Self {
+            pending: String::new(),
+            max_chunk_chars: bounded,
+        }
+    }
+
+    /// Appends a streamed text fragment and drains any ready-to-speak segments.
+    ///
+    /// Incomplete sentences, trailing decimals or abbreviations, and split
+    /// `[pause:...]` / `[word](/ipa/)` directives remain buffered until
+    /// confirmed by subsequent tokens or [`TextStreamBuffer::flush`].
+    pub fn push(&mut self, fragment: &str) -> Vec<String> {
+        self.pending.push_str(fragment);
+        let mut emitted = Vec::new();
+
+        while let Some((emit_end, drain_end)) = self.next_boundary() {
+            let segment = self.pending[..emit_end].trim();
+            if !segment.is_empty() {
+                emitted.push(segment.to_owned());
+            }
+            self.pending.drain(..drain_end);
+        }
+
+        emitted
+    }
+
+    /// Flushes and clears any remaining buffered text.
+    pub fn flush(&mut self) -> Option<String> {
+        let raw = std::mem::take(&mut self.pending);
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        }
+    }
+
+    /// Returns the currently buffered, not-yet-emitted text.
+    #[must_use]
+    pub fn pending(&self) -> &str {
+        &self.pending
+    }
+
+    /// Returns `true` when no text is currently buffered.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    /// Discards all buffered text without emitting it.
+    pub fn clear(&mut self) {
+        self.pending.clear();
+    }
+
+    fn next_boundary(&self) -> Option<(usize, usize)> {
+        if let Some(boundary) = find_stream_sentence_or_paragraph_end(&self.pending) {
+            return Some(boundary);
+        }
+        if self.pending.chars().count() >= self.max_chunk_chars {
+            return find_stream_clause_end(&self.pending, self.max_chunk_chars);
+        }
+        None
+    }
+}
+
+impl Default for TextStreamBuffer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn find_stream_sentence_or_paragraph_end(text: &str) -> Option<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut bracket_depth = 0_usize;
+    let mut i = 0;
+
+    while let Some(ch) = text[i..].chars().next() {
+        if ch == '[' {
+            bracket_depth += 1;
+            i += ch.len_utf8();
+            continue;
+        }
+        if ch == ']' {
+            bracket_depth = bracket_depth.saturating_sub(1);
+            i += ch.len_utf8();
+            continue;
+        }
+        if bracket_depth > 0 {
+            i += ch.len_utf8();
+            continue;
+        }
+
+        if let Some(break_end) = paragraph_break_len(&text[i..]) {
+            return Some((i, consume_whitespace_from(text, i + break_end)));
+        }
+
+        let end = i + ch.len_utf8();
+        if matches!(ch, '.' | '!' | '?' | '…')
+            && let Some(close_end) = valid_stream_terminator(text, bytes, i, end, ch)
+        {
+            return Some((close_end, consume_whitespace_from(text, close_end)));
+        }
+        i = end;
+    }
+
+    None
+}
+
+fn paragraph_break_len(slice: &str) -> Option<usize> {
+    if slice.starts_with("\r\n\r\n") {
+        Some(4)
+    } else if slice.starts_with("\n\n") {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+fn consume_whitespace_from(text: &str, mut idx: usize) -> usize {
+    while let Some(ws) = text[idx..].chars().next() {
+        if ws.is_whitespace() {
+            idx += ws.len_utf8();
+        } else {
+            break;
+        }
+    }
+    idx
+}
+
+fn valid_stream_terminator(
+    text: &str,
+    bytes: &[u8],
+    i: usize,
+    end: usize,
+    ch: char,
+) -> Option<usize> {
+    let mut close_end = end;
+    while let Some(next_ch) = text[close_end..].chars().next() {
+        if matches!(next_ch, '"' | '\'' | ')' | '”' | '’') {
+            close_end += next_ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+
+    // Wait for whitespace after the terminator so incomplete fragments like "3." wait.
+    if !text[close_end..].starts_with(char::is_whitespace) {
+        return None;
+    }
+
+    let is_decimal = ch == '.'
+        && i > 0
+        && bytes[i - 1].is_ascii_digit()
+        && end < bytes.len()
+        && bytes[end].is_ascii_digit();
+    if is_decimal {
+        return None;
+    }
+
+    if ch == '.' && ends_with_stream_abbreviation(&text[..end]) {
+        return None;
+    }
+
+    Some(close_end)
+}
+
+fn ends_with_stream_abbreviation(prefix: &str) -> bool {
+    let word = prefix
+        .rsplit(|c: char| c.is_whitespace() || c == '(' || c == '"' || c == '“')
+        .next()
+        .unwrap_or("");
+    if word.contains("://") || word.contains('/') {
+        return false;
+    }
+    ends_with_abbreviation(prefix)
+}
+
+fn find_stream_clause_end(text: &str, max_chars: usize) -> Option<(usize, usize)> {
+    let limit_byte = text
+        .char_indices()
+        .nth(max_chars)
+        .map_or(text.len(), |(idx, _)| idx);
+
+    let mut bracket_depth = 0_usize;
+    let mut last_clause: Option<usize> = None;
+    let mut last_ws: Option<usize> = None;
+
+    for (idx, ch) in text[..limit_byte].char_indices() {
+        if ch == '[' {
+            bracket_depth += 1;
+            continue;
+        }
+        if ch == ']' {
+            bracket_depth = bracket_depth.saturating_sub(1);
+            continue;
+        }
+        if bracket_depth > 0 {
+            continue;
+        }
+
+        if ch.is_whitespace() {
+            if !text[..idx].trim().is_empty() {
+                last_ws = Some(idx);
+            }
+            continue;
+        }
+
+        if matches!(ch, ',' | ';' | ':' | '—' | '–') {
+            let end = idx + ch.len_utf8();
+            let rest = &text[end..];
+            let is_numeric_sep = idx > 0
+                && text[..idx].ends_with(|c: char| c.is_ascii_digit())
+                && rest.starts_with(|c: char| c.is_ascii_digit());
+            if !is_numeric_sep
+                && rest.starts_with(char::is_whitespace)
+                && !text[..end].trim().is_empty()
+            {
+                last_clause = Some(end);
+            }
+        }
+    }
+
+    let split_at = last_clause.or(last_ws)?;
+    Some((split_at, consume_whitespace_from(text, split_at)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1761,5 +2013,39 @@ mod tests {
         assert!(chunks.len() >= 2);
         assert!(chunks.iter().all(|c| c.text.chars().count() <= 70));
         assert_eq!(chunks.last().unwrap().trailing_pause, PauseKind::None);
+    }
+
+    #[test]
+    fn text_stream_buffer_emits_sentences_from_token_fragments() {
+        let mut buf = TextStreamBuffer::new();
+        assert_eq!(buf.push("Dr."), Vec::<String>::new());
+        assert_eq!(buf.push(" Smith"), Vec::<String>::new());
+        assert_eq!(buf.push(" visited "), Vec::<String>::new());
+        assert_eq!(buf.push("https://github.com/test."), Vec::<String>::new());
+
+        let emitted1 = buf.push(" Then he smiled! Final");
+        assert_eq!(
+            emitted1,
+            vec![
+                "Dr. Smith visited https://github.com/test.",
+                "Then he smiled!"
+            ]
+        );
+        assert_eq!(buf.pending(), "Final");
+
+        assert_eq!(buf.push(" tail"), Vec::<String>::new());
+        assert_eq!(buf.flush(), Some("Final tail".into()));
+        assert!(buf.is_empty());
+        assert_eq!(buf.flush(), None);
+    }
+
+    #[test]
+    fn text_stream_buffer_preserves_split_directives_and_flushes_long_clauses() {
+        let mut buf = TextStreamBuffer::with_max_chunk_chars(45);
+        assert_eq!(buf.push("Hello [pause:0.5"), Vec::<String>::new());
+        assert_eq!(buf.push("s] world, "), Vec::<String>::new());
+        let emitted = buf.push("how are things going today?");
+        assert_eq!(emitted, vec!["Hello [pause:0.5s] world,"]);
+        assert_eq!(buf.flush(), Some("how are things going today?".into()));
     }
 }
