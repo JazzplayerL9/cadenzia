@@ -1,0 +1,119 @@
+//! Optional verified download & local caching for Apache-2.0 Kokoro v1.0 ONNX assets.
+//!
+//! Model weights are distributed under the Apache-2.0 license by upstream Kokoro authors
+//! and cached outside the source repository.
+
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+use crate::error::{CadenziaError, Result};
+
+/// Manifest entry for a downloadable model artifact.
+#[derive(Debug, Clone, Copy)]
+pub struct AssetSpec {
+    /// Local filename inside the cache directory.
+    pub filename: &'static str,
+    /// Download URL.
+    pub url: &'static str,
+    /// Expected lowercase hex SHA-256 checksum.
+    pub sha256: &'static str,
+    /// Upstream license identifier for the asset.
+    pub license: &'static str,
+}
+
+/// Kokoro v1.0 int8 quantized ONNX model (~88 MB, Apache-2.0).
+pub const KOKORO_INT8_MODEL: AssetSpec = AssetSpec {
+    filename: "kokoro-v1.0.int8.onnx",
+    url: "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx",
+    sha256: "6e742170d309016e5891a994e1ce1559c702a2ccd0075e67ef7157974f6406cb",
+    license: "Apache-2.0",
+};
+
+/// Kokoro v1.0 speaker voice embedding bundle (~27 MB, Apache-2.0).
+pub const KOKORO_VOICES_V1: AssetSpec = AssetSpec {
+    filename: "voices-v1.0.bin",
+    url: "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin",
+    sha256: "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
+    license: "Apache-2.0",
+};
+
+/// Returns the default cache directory for Cadenzia model assets.
+pub fn default_cache_dir() -> Result<PathBuf> {
+    let base = dirs::cache_dir().ok_or_else(|| {
+        CadenziaError::Download("could not determine platform cache directory".into())
+    })?;
+    Ok(base.join("cadenzia").join("kokoro-v1.0"))
+}
+
+/// Ensures both the default Kokoro int8 model and voices bundle are present and verified
+/// in [`default_cache_dir`], downloading them if missing.
+pub fn ensure_default_assets() -> Result<(PathBuf, PathBuf)> {
+    let dir = default_cache_dir()?;
+    let model = ensure_asset(&dir, &KOKORO_INT8_MODEL)?;
+    let voices = ensure_asset(&dir, &KOKORO_VOICES_V1)?;
+    Ok((model, voices))
+}
+
+/// Ensures a single asset exists inside `dir` and matches its expected SHA-256 digest.
+pub fn ensure_asset(dir: &Path, spec: &AssetSpec) -> Result<PathBuf> {
+    fs::create_dir_all(dir)?;
+    let dest = dir.join(spec.filename);
+    if dest.exists() {
+        let actual = sha256_file(&dest)?;
+        if actual == spec.sha256 {
+            return Ok(dest);
+        }
+    }
+
+    let part_path = dir.join(format!("{}.part", spec.filename));
+    let response = ureq::get(spec.url)
+        .call()
+        .map_err(|e| CadenziaError::Download(format!("GET {} failed: {e}", spec.url)))?;
+
+    let mut reader = response.into_body().into_reader();
+    let mut hasher = Sha256::new();
+    let mut out = File::create(&part_path)?;
+    let mut buf = [0_u8; 64 * 1024];
+
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| CadenziaError::Download(format!("read error for {}: {e}", spec.url)))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        out.write_all(&buf[..n])?;
+    }
+    out.flush()?;
+    drop(out);
+
+    let actual = format!("{:x}", hasher.finalize());
+    if actual != spec.sha256 {
+        let _ = fs::remove_file(&part_path);
+        return Err(CadenziaError::ChecksumMismatch {
+            expected: spec.sha256.to_string(),
+            actual,
+        });
+    }
+
+    fs::rename(&part_path, &dest)?;
+    Ok(dest)
+}
+
+fn sha256_file(path: &Path) -> Result<String> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0_u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}

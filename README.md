@@ -1,0 +1,111 @@
+# Cadenzia
+
+**Fast, local, zero-GPL Rust text-to-speech library.**
+
+Cadenzia provides an ergonomic single-crate Rust API for local neural speech synthesis on CPU—with **no Python runtime**, **no `espeak-ng` GPL dependencies**, and a decoupled trait architecture ready for custom-trained models.
+
+## Features
+
+- **MIT-licensed pure-Rust frontend:** Text normalization, prosody-aware paragraph/sentence/clause chunking, and English G2P powered by [`misaki-rs`](https://crates.io/crates/misaki-rs) with `espeak` disabled (`default-features = false`).
+- **Tunable voice parameters:** Blend multiple speaker style embeddings, adjust native speaking rate (`speed`), tune clause/sentence/paragraph breathing room (`pause_scale`), add pronunciation/IPA overrides, and normalize RMS loudness with soft-peak limiting.
+- **One-shot & streaming API:** Generate complete `AudioBuffer` PCM (`Vec<f32>` at 24 kHz) or iterate lazily over `AudioChunk`s for low time-to-first-audio playback.
+- **Swappable acoustic backend:** Ships with an `ort` (ONNX Runtime) Kokoro v1.0 backend (`kokoro-v1.0.int8.onnx`), behind the `AcousticBackend` trait so custom PyTorch-exported ONNX checkpoints or pure-Rust backends plug in cleanly later.
+- **Zero forced audio hardware deps:** Core output is pure `f32` PCM; WAV encoding (`wav`) and verified model auto-download (`download`) are opt-in Cargo features.
+
+## Quickstart
+
+Add `cadenzia` to your `Cargo.toml`:
+
+```toml
+[dependencies]
+cadenzia = "0.1"
+```
+
+Synthesize speech in a few lines:
+
+```rust
+use cadenzia::{TtsEngine, VoiceParams};
+
+fn main() -> cadenzia::Result<()> {
+    let engine = TtsEngine::builder()
+        .model_path("models/kokoro-v1.0.int8.onnx")
+        .voices_path("models/voices-v1.0.bin")
+        .build()?;
+
+    let params = VoiceParams::new("af_heart")
+        .blend("af_bella", 0.3)
+        .speed(1.05)
+        .pause_scale(1.1);
+
+    let audio = engine.synthesize(
+        "Hello from Cadenzia! Local Rust speech for $0.00.",
+        &params,
+    )?;
+    audio.save_wav("hello.wav")?;
+
+    // Or stream chunk-by-chunk for low latency:
+    for chunk in engine.stream("First clause, then the second sentence.", &params)? {
+        let chunk = chunk?;
+        println!("Chunk {}: {:.2}s", chunk.index, chunk.duration_secs());
+    }
+    Ok(())
+}
+```
+
+## Voice Parameters
+
+| Parameter | Default | Description |
+| :--- | :--- | :--- |
+| `voice` | `"af_heart"` | Primary speaker ID (`af_*`, `am_*`, `bf_*`, `bm_*`, etc.) |
+| `blend(id, weight)` | `[]` | Linear interpolation of 256-d speaker style vectors (`0.0..=1.0`) |
+| `speed` | `1.0` | Native model speaking rate (`0.25..=3.0`) |
+| `pause_scale` | `1.0` | Scales clause (120 ms), sentence (280 ms), and paragraph (520 ms) pauses |
+| `crossfade_ms` | `10.0` | Equal-power cosine crossfade between adjacent chunks |
+| `trim_silence` | `true` | Trims dead-air margins per chunk with 5 ms edge fades |
+| `target_rms_db` | `Some(-18.0)` | RMS loudness normalization + soft limiter (`None` disables) |
+| `dialect` | Auto | Inferred from voice prefix (`b*` -> `EnGb`, else `EnUs`), or overridden |
+
+## Running the CLI Example
+
+Download the Apache-2.0 Kokoro v1.0 int8 model (~88 MB) and voices bundle (~27 MB) into `models/` (gitignored):
+
+```bash
+mkdir -p models
+curl -fL https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx -o models/kokoro-v1.0.int8.onnx
+curl -fL https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin -o models/voices-v1.0.bin
+```
+
+Then run the `speak` example:
+
+```bash
+cargo run --release --example speak -- \
+  --voice af_heart \
+  --blend af_bella:0.3 \
+  --speed 1.0 \
+  --out hello.wav \
+  "Hello from Cadenzia! Synthesized locally in Rust."
+```
+
+Or enable the `download` feature in your app and call `TtsEngine::builder().auto_download().build()` to fetch and SHA-256-verify the Apache-2.0 assets into your platform cache directory automatically.
+
+## Swapping in Custom-Trained Weights Later
+
+Cadenzia separates the text frontend and audio post-processor from acoustic inference via three traits:
+
+- `TextNormalizer`
+- `Phonemizer`
+- `AcousticBackend`
+
+When you train your own voice or acoustic model in PyTorch and export it to ONNX (or implement a pure-Rust `candle` backend), implement `AcousticBackend` and pass it via `TtsEngine::builder().with_backend(Arc::new(your_backend))`.
+
+## Cargo Features
+
+- `backend-ort` *(default)*: Enables `KokoroOnnxBackend` via `ort`.
+- `wav` *(default)*: Enables `AudioBuffer::save_wav` and `to_wav_bytes` via `hound`.
+- `download`: Enables `TtsEngineBuilder::auto_download` with SHA-256 verification via `ureq` + `sha2`.
+
+## Licensing
+
+- **Cadenzia source code:** [MIT License](LICENSE)
+- **G2P & text frontend (`misaki-rs` without `espeak`):** MIT (zero GPL / `espeak-ng` dependencies)
+- **Default Kokoro-82M v1.0 ONNX weights & voice embeddings:** Apache-2.0 (loaded externally at runtime; not bundled in this repository)
