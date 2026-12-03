@@ -26,5 +26,7 @@ jobs:
         run: cargo clippy --no-default-features -- -D warnings
       - name: Clippy (all targets & features)
         run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Docs (deny warnings)
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
       - name: Test
         run: cargo test --all-features

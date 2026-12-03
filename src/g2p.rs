@@ -1,6 +1,7 @@
 //! Grapheme-to-phoneme (G2P) conversion without GPL dependencies.
 
 use std::collections::HashMap;
+use std::fmt;
 
 use misaki_rs::{G2P, Language};
 
@@ -32,6 +33,10 @@ impl Dialect {
 /// Extension point for converting normalized text into Kokoro-compatible IPA phonemes.
 pub trait Phonemizer: Send + Sync {
     /// Converts normalized text into an IPA phoneme string for the requested dialect.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::Phonemizer`] if phonemization fails.
     fn phonemize(&self, text: &str, dialect: Dialect) -> Result<String>;
 }
 
@@ -40,6 +45,14 @@ pub struct MisakiPhonemizer {
     en_us: G2P,
     en_gb: G2P,
     ipa_overrides: HashMap<String, String>,
+}
+
+impl fmt::Debug for MisakiPhonemizer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MisakiPhonemizer")
+            .field("ipa_overrides_count", &self.ipa_overrides.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl MisakiPhonemizer {
@@ -70,7 +83,7 @@ impl MisakiPhonemizer {
 
     fn apply_ipa_overrides(&self, text: &str) -> String {
         if self.ipa_overrides.is_empty() {
-            return text.to_string();
+            return text.to_owned();
         }
         let mut out = String::with_capacity(text.len());
         let mut word = String::new();
@@ -142,9 +155,9 @@ mod tests {
         let phonemes = g2p
             .phonemize("Hello world! It costs $4.50.", Dialect::EnUs)
             .unwrap();
-        assert!(!phonemes.is_empty());
+        assert!(phonemes.len() > 5);
         let tokens = phonemes_to_tokens(&phonemes);
-        assert!(!tokens.is_empty());
+        assert!(tokens.len() > 5);
     }
 
     #[test]

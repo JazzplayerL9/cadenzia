@@ -38,7 +38,7 @@ impl DefaultNormalizer {
 
     /// Enables or disables markdown stripping (enabled by default).
     #[must_use]
-    pub fn strip_markdown(mut self, enabled: bool) -> Self {
+    pub const fn strip_markdown(mut self, enabled: bool) -> Self {
         self.strip_markdown = enabled;
         self
     }
@@ -46,6 +46,7 @@ impl DefaultNormalizer {
     /// Adds a case-insensitive whole-word replacement applied during normalization.
     ///
     /// Useful for brand names, acronyms, or jargon (e.g. `"kubectl"` -> `"kube control"`).
+    #[must_use]
     pub fn with_override(
         mut self,
         word: impl Into<String>,
@@ -73,7 +74,7 @@ impl TextNormalizer for DefaultNormalizer {
         let s = if self.strip_markdown {
             clean_markdown(text)
         } else {
-            text.to_string()
+            text.to_owned()
         };
 
         let (s, protected) = protect_directives(&s);
@@ -180,13 +181,16 @@ pub fn chunk_text(text: &str, max_chars: usize) -> Vec<TextChunk> {
             for (s_idx, sentence) in sentences.into_iter().enumerate() {
                 let is_last_sentence = s_idx + 1 == total_sentences;
                 let end_pause = if is_last_sentence {
-                    if let Some(ms) = custom_ms {
-                        PauseKind::Custom(ms)
-                    } else if is_last_segment && !is_last_para {
-                        PauseKind::Paragraph
-                    } else {
-                        PauseKind::None
-                    }
+                    custom_ms.map_or_else(
+                        || {
+                            if is_last_segment && !is_last_para {
+                                PauseKind::Paragraph
+                            } else {
+                                PauseKind::None
+                            }
+                        },
+                        PauseKind::Custom,
+                    )
                 } else {
                     PauseKind::Sentence
                 };
@@ -220,8 +224,8 @@ fn split_pause_directives(paragraph: &str) -> Vec<(String, Option<u32>)> {
     let mut last_end = 0;
     let mut i = 0;
 
-    while i < paragraph.len() {
-        if paragraph.as_bytes()[i] == b'['
+    while let Some(ch) = paragraph[i..].chars().next() {
+        if ch == '['
             && let Some(close_rel) = paragraph[i..].find(']')
         {
             let close = i + close_rel;
@@ -229,20 +233,19 @@ fn split_pause_directives(paragraph: &str) -> Vec<(String, Option<u32>)> {
             if let Some(ms) = parse_pause_directive(inner) {
                 let before = paragraph[last_end..i].trim();
                 if !before.is_empty() {
-                    out.push((before.to_string(), Some(ms)));
+                    out.push((before.to_owned(), Some(ms)));
                 }
                 last_end = close + 1;
                 i = last_end;
                 continue;
             }
         }
-        let ch = paragraph[i..].chars().next().unwrap();
         i += ch.len_utf8();
     }
 
     let tail = paragraph[last_end..].trim();
     if !tail.is_empty() {
-        out.push((tail.to_string(), None));
+        out.push((tail.to_owned(), None));
     }
     out
 }
@@ -273,15 +276,15 @@ fn protect_directives(input: &str) -> (String, Vec<String>) {
     let mut saved = Vec::new();
     let mut i = 0;
 
-    while i < input.len() {
-        if input.as_bytes()[i] == b'['
+    while let Some(ch) = input[i..].chars().next() {
+        if ch == '['
             && let Some(close_bracket_rel) = input[i + 1..].find(']')
         {
             let close_bracket = i + 1 + close_bracket_rel;
             let inner = &input[i + 1..close_bracket];
             if parse_pause_directive(inner).is_some() {
                 let idx = saved.len();
-                saved.push(input[i..=close_bracket].to_string());
+                saved.push(input[i..=close_bracket].to_owned());
                 push_pua_marker(&mut out, idx);
                 i = close_bracket + 1;
                 continue;
@@ -293,14 +296,13 @@ fn protect_directives(input: &str) -> (String, Vec<String>) {
                 let target = &input[close_bracket + 2..close_paren];
                 if target.len() > 1 && target.starts_with('/') && target.ends_with('/') {
                     let idx = saved.len();
-                    saved.push(input[i..=close_paren].to_string());
+                    saved.push(input[i..=close_paren].to_owned());
                     push_pua_marker(&mut out, idx);
                     i = close_paren + 1;
                     continue;
                 }
             }
         }
-        let ch = input[i..].chars().next().unwrap();
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -321,7 +323,9 @@ fn push_pua_marker(out: &mut String, mut idx: usize) {
             n += 1;
         }
         for d in digits[..n].iter().rev() {
-            out.push(char::from_u32(0xE000 + d).unwrap());
+            if let Some(ch) = char::from_u32(0xE000 + d) {
+                out.push(ch);
+            }
         }
     }
     out.push('\u{E011}');
@@ -329,7 +333,7 @@ fn push_pua_marker(out: &mut String, mut idx: usize) {
 
 fn restore_directives(input: &str, saved: &[String]) -> String {
     if saved.is_empty() {
-        return input.to_string();
+        return input.to_owned();
     }
     let mut out = String::with_capacity(input.len() + saved.len() * 16);
     let mut chars = input.chars().peekable();
@@ -376,7 +380,7 @@ fn clean_markdown(text: &str) -> String {
             continue;
         }
         if in_fence {
-            lines_out.push(raw_line.to_string());
+            lines_out.push(raw_line.to_owned());
             continue;
         }
 
@@ -415,7 +419,7 @@ fn strip_markdown_line_prefix(trimmed: &str) -> String {
         }
         let has_terminal = rest.ends_with(['.', '!', '?', '…', ':', ';']);
         return if has_terminal {
-            rest.to_string()
+            rest.to_owned()
         } else {
             format!("{rest}.")
         };
@@ -430,34 +434,33 @@ fn strip_markdown_line_prefix(trimmed: &str) -> String {
     // Strip unordered list prefixes `- `, `* `, `+ `, `• `
     for marker in ["- ", "* ", "+ ", "• "] {
         if let Some(rest) = s.strip_prefix(marker) {
-            return rest.trim_start().to_string();
+            return rest.trim_start().to_owned();
         }
     }
 
-    s.to_string()
+    s.to_owned()
 }
 
 fn strip_markdown_links_and_images(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
 
-    while i < input.len() {
+    while let Some(ch) = input[i..].chars().next() {
         let rest = &input[i..];
         let is_image = rest.starts_with("![");
         let bracket_start = if is_image {
-            i + 1
-        } else if rest.starts_with('[') {
-            i
+            Some(i + 1)
+        } else if ch == '[' {
+            Some(i)
         } else {
-            let ch = rest.chars().next().unwrap();
-            out.push(ch);
-            i += ch.len_utf8();
-            continue;
+            None
         };
 
-        if let Some(close_bracket_rel) = input[bracket_start + 1..].find(']') {
-            let close_bracket = bracket_start + 1 + close_bracket_rel;
-            let label = &input[bracket_start + 1..close_bracket];
+        if let Some(b_start) = bracket_start
+            && let Some(close_bracket_rel) = input[b_start + 1..].find(']')
+        {
+            let close_bracket = b_start + 1 + close_bracket_rel;
+            let label = &input[b_start + 1..close_bracket];
 
             // Preserve `[pause:...]` directives untouched.
             if !is_image && parse_pause_directive(label).is_some() {
@@ -487,7 +490,6 @@ fn strip_markdown_links_and_images(input: &str) -> String {
             }
         }
 
-        let ch = rest.chars().next().unwrap();
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -539,8 +541,7 @@ fn expand_urls_and_emails(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
 
-    while i < input.len() {
-        let ch = input[i..].chars().next().unwrap();
+    while let Some(ch) = input[i..].chars().next() {
         if ch.is_whitespace() {
             out.push(ch);
             i += ch.len_utf8();
@@ -548,8 +549,10 @@ fn expand_urls_and_emails(input: &str) -> String {
         }
 
         let start = i;
-        while i < input.len() && !input[i..].chars().next().unwrap().is_whitespace() {
-            let c = input[i..].chars().next().unwrap();
+        while let Some(c) = input[i..].chars().next() {
+            if c.is_whitespace() {
+                break;
+            }
             i += c.len_utf8();
         }
         let token = &input[start..i];
@@ -602,7 +605,7 @@ fn rewrite_url_or_email_token(token: &str) -> String {
         return format!("{prefix}{local} at {spoken_domain}{suffix}");
     }
 
-    token.to_string()
+    token.to_owned()
 }
 
 fn format_spoken_url(core: &str) -> String {
@@ -727,7 +730,9 @@ fn expand_iso_and_slash_dates(input: &str) -> String {
             }
         }
 
-        let ch = input[i..].chars().next().unwrap();
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -795,7 +800,7 @@ fn expand_named_month_dates(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 16);
     let mut i = 0;
 
-    while i < input.len() {
+    while let Some(ch) = input[i..].chars().next() {
         let prev_alnum = i > 0
             && input[..i]
                 .chars()
@@ -806,7 +811,6 @@ fn expand_named_month_dates(input: &str) -> String {
             i += consumed;
             continue;
         }
-        let ch = input[i..].chars().next().unwrap();
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -920,7 +924,7 @@ fn expand_times(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 16);
     let mut i = 0;
 
-    while i < bytes.len() {
+    while let Some(ch) = input[i..].chars().next() {
         let prev_alnum = i > 0 && bytes[i - 1].is_ascii_alphanumeric();
         if !prev_alnum
             && bytes[i].is_ascii_digit()
@@ -930,7 +934,6 @@ fn expand_times(input: &str) -> String {
             i += consumed;
             continue;
         }
-        let ch = input[i..].chars().next().unwrap();
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -970,7 +973,7 @@ fn try_parse_time(slice: &str) -> Option<(usize, String)> {
     }
 
     let rest = &slice[after_min_idx..];
-    let rest_trimmed_offset = if rest.starts_with(' ') { 1 } else { 0 };
+    let rest_trimmed_offset = usize::from(rest.starts_with(' '));
     let meridiem_slice = &rest[rest_trimmed_offset..];
 
     if let Some((mer_len, is_pm)) = parse_meridiem(meridiem_slice) {
@@ -1240,7 +1243,7 @@ fn expand_units(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 32);
     let mut i = 0;
 
-    while i < input.len() {
+    while let Some(ch) = input[i..].chars().next() {
         let prev = input[..i].chars().next_back();
         let can_start = prev.is_none_or(|c| !c.is_alphanumeric());
         if can_start && let Some((consumed, spoken)) = try_match_unit(&input[i..]) {
@@ -1248,7 +1251,6 @@ fn expand_units(input: &str) -> String {
             i += consumed;
             continue;
         }
-        let ch = input[i..].chars().next().unwrap();
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -1272,11 +1274,9 @@ fn try_match_unit(slice: &str) -> Option<(usize, String)> {
     let after_num_idx = num_start + num_len;
     let rest = &slice[after_num_idx..];
 
-    let (space_len, unit_slice) = if let Some(after_sp) = rest.strip_prefix(' ') {
-        (1, after_sp)
-    } else {
-        (0, rest)
-    };
+    let (space_len, unit_slice) = rest
+        .strip_prefix(' ')
+        .map_or((0, rest), |after_sp| (1, after_sp));
 
     for spec in UNITS {
         if space_len > 0 && !spec.allow_space {
@@ -1328,7 +1328,7 @@ fn expand_numeric_ranges(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 16);
     let mut i = 0;
 
-    while i < input.len() {
+    while let Some(ch) = input[i..].chars().next() {
         let prev = input[..i].chars().next_back();
         let can_start = prev.is_none_or(|c| !c.is_alphanumeric() && c != '-');
         if can_start {
@@ -1361,7 +1361,6 @@ fn expand_numeric_ranges(input: &str) -> String {
                 }
             }
         }
-        let ch = input[i..].chars().next().unwrap();
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -1469,8 +1468,7 @@ fn split_sentences(paragraph: &str) -> Vec<String> {
     let bytes = paragraph.as_bytes();
     let mut i = 0;
 
-    while i < bytes.len() {
-        let ch = paragraph[i..].chars().next().unwrap();
+    while let Some(ch) = paragraph[i..].chars().next() {
         let ch_len = ch.len_utf8();
         let end = i + ch_len;
 
@@ -1478,8 +1476,7 @@ fn split_sentences(paragraph: &str) -> Vec<String> {
         if is_terminator {
             // Consume any trailing closing quotes/parens attached to the terminator.
             let mut close_end = end;
-            while close_end < bytes.len() {
-                let next_ch = paragraph[close_end..].chars().next().unwrap();
+            while let Some(next_ch) = paragraph[close_end..].chars().next() {
                 if matches!(next_ch, '"' | '\'' | ')' | '”' | '’') {
                     close_end += next_ch.len_utf8();
                 } else {
@@ -1501,11 +1498,10 @@ fn split_sentences(paragraph: &str) -> Vec<String> {
             if followed_by_boundary && !is_decimal && !is_abbrev {
                 let piece = paragraph[start..close_end].trim();
                 if !piece.is_empty() {
-                    sentences.push(piece.to_string());
+                    sentences.push(piece.to_owned());
                 }
                 start = close_end;
-                while start < bytes.len() {
-                    let ws = paragraph[start..].chars().next().unwrap();
+                while let Some(ws) = paragraph[start..].chars().next() {
                     if ws.is_whitespace() {
                         start += ws.len_utf8();
                     } else {
@@ -1521,7 +1517,7 @@ fn split_sentences(paragraph: &str) -> Vec<String> {
 
     let tail = paragraph[start..].trim();
     if !tail.is_empty() {
-        sentences.push(tail.to_string());
+        sentences.push(tail.to_owned());
     }
     sentences
 }

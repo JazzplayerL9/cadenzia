@@ -1,3 +1,5 @@
+//! Error types for Cadenzia.
+
 use thiserror::Error;
 
 /// Errors returned by Cadenzia operations.

@@ -26,7 +26,7 @@ impl EnglishOovFallback {
     ///
     /// Returns `None` when the input contains no pronounceable ASCII letters or digits.
     #[must_use]
-    pub fn phonemize_word(&self, word: &str) -> Option<String> {
+    pub fn phonemize_word(self, word: &str) -> Option<String> {
         let cleaned: String = word.chars().filter(|c| !c.is_control()).collect();
         if !cleaned.chars().any(|c| c.is_ascii_alphanumeric()) {
             return None;
@@ -57,26 +57,22 @@ impl EnglishOovFallback {
         }
     }
 
-    fn phonemize_piece(&self, piece: &str) -> Option<String> {
+    fn phonemize_piece(self, piece: &str) -> Option<String> {
         let trimmed =
             piece.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '\'' && c != '’');
         if trimmed.is_empty() {
             return None;
         }
 
-        // Handle trailing possessive `'s` or `s'`.
-        let (stem, possessive) = if let Some(s) = trimmed
+        // Handle trailing possessive `'s`.
+        let (stem, possessive) = trimmed
             .strip_suffix("'s")
             .or_else(|| trimmed.strip_suffix("’s"))
             .or_else(|| trimmed.strip_suffix("'S"))
             .or_else(|| trimmed.strip_suffix("’S"))
-        {
-            (s, true)
-        } else {
-            (trimmed, false)
-        };
+            .map_or((trimmed, false), |s| (s, true));
 
-        let alnum: String = stem.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        let alnum: String = stem.chars().filter(char::is_ascii_alphanumeric).collect();
         if alnum.is_empty() {
             return None;
         }
@@ -96,14 +92,13 @@ impl EnglishOovFallback {
         }
 
         if possessive {
-            let suffix = possessive_suffix(&ipa);
-            ipa.push_str(suffix);
+            ipa.push_str(possessive_suffix(&ipa));
         }
 
         Some(ipa)
     }
 
-    fn phonemize_alnum_mix(&self, s: &str) -> String {
+    fn phonemize_alnum_mix(self, s: &str) -> String {
         let mut out = Vec::new();
         let bytes = s.as_bytes();
         let mut i = 0;
@@ -128,14 +123,14 @@ impl EnglishOovFallback {
         out.join(" ")
     }
 
-    fn phonemize_alpha(&self, word: &str) -> String {
+    fn phonemize_alpha(self, word: &str) -> String {
         let lower = word.to_ascii_lowercase();
         let chars: Vec<char> = lower.chars().collect();
         if chars.is_empty() {
             return String::new();
         }
         if chars.len() == 1 {
-            return letter_name(chars[0], true).to_string();
+            return letter_name(chars[0], true).to_owned();
         }
 
         let mut segs: Vec<Segment> = Vec::new();
@@ -147,531 +142,28 @@ impl EnglishOovFallback {
         while i < len {
             let rem: String = chars[i..].iter().collect();
 
-            // Multi-letter word-end suffixes.
-            if i + rem.len() == len && i > 0 {
-                if rem == "tion" {
-                    segs.push(Segment::cons("ʃ"));
-                    segs.push(Segment::vowel("ə", false));
-                    segs.push(Segment::cons("n"));
-                    penult_stress_hint = true;
-                    break;
-                }
-                if rem == "sion" {
-                    let prev_vowel = is_ascii_vowel(chars[i - 1]);
-                    segs.push(Segment::cons(if prev_vowel { "ʒ" } else { "ʃ" }));
-                    segs.push(Segment::vowel("ə", false));
-                    segs.push(Segment::cons("n"));
-                    penult_stress_hint = true;
-                    break;
-                }
-                if rem == "cean" || rem == "cian" || rem == "tian" {
-                    segs.push(Segment::cons("ʃ"));
-                    segs.push(Segment::vowel("ə", false));
-                    segs.push(Segment::cons("n"));
-                    penult_stress_hint = true;
-                    break;
-                }
-                if rem == "cious" || rem == "tious" {
-                    segs.push(Segment::cons("ʃ"));
-                    segs.push(Segment::vowel("ə", false));
-                    segs.push(Segment::cons("s"));
-                    penult_stress_hint = true;
-                    break;
-                }
-                if rem == "cial" || rem == "tial" {
-                    segs.push(Segment::cons("ʃ"));
-                    segs.push(Segment::vowel("ə", false));
-                    segs.push(Segment::cons("l"));
-                    penult_stress_hint = true;
-                    break;
-                }
-                if rem == "ious" || rem == "eous" {
-                    segs.push(Segment::vowel("iə", false));
-                    segs.push(Segment::cons("s"));
-                    penult_stress_hint = true;
-                    break;
-                }
-                if rem == "ture" {
-                    segs.push(Segment::cons("ʧ"));
-                    segs.push(Segment::vowel(
-                        if self.dialect == Dialect::EnGb {
-                            "ə"
-                        } else {
-                            "əɹ"
-                        },
-                        false,
-                    ));
-                    penult_stress_hint = true;
-                    break;
-                }
-                if rem == "sure" {
-                    segs.push(Segment::cons("ʒ"));
-                    segs.push(Segment::vowel(
-                        if self.dialect == Dialect::EnGb {
-                            "ə"
-                        } else {
-                            "əɹ"
-                        },
-                        false,
-                    ));
-                    penult_stress_hint = true;
-                    break;
-                }
-                if rem == "ology" {
-                    segs.push(Segment::vowel("ɑ", true));
-                    segs.push(Segment::cons("l"));
-                    segs.push(Segment::vowel("ə", false));
-                    segs.push(Segment::cons("ʤ"));
-                    segs.push(Segment::vowel("i", false));
-                    break;
-                }
-                if rem == "able" || rem == "ible" {
-                    segs.push(Segment::vowel("ə", false));
-                    segs.push(Segment::cons("bᵊl"));
-                    break;
-                }
-                if rem == "ment" {
-                    segs.push(Segment::cons("m"));
-                    segs.push(Segment::vowel("ə", false));
-                    segs.push(Segment::cons("nt"));
-                    break;
-                }
-                if rem == "ness" {
-                    segs.push(Segment::cons("n"));
-                    segs.push(Segment::vowel("ə", false));
-                    segs.push(Segment::cons("s"));
-                    break;
-                }
-                if rem == "less" {
-                    segs.push(Segment::cons("l"));
-                    segs.push(Segment::vowel("ə", false));
-                    segs.push(Segment::cons("s"));
-                    break;
-                }
-                if rem == "ing" && segs.iter().any(|s| s.is_vowel) {
-                    segs.push(Segment::vowel("ɪ", false));
-                    segs.push(Segment::cons("ŋ"));
-                    break;
-                }
-                if rem == "ity" && segs.iter().any(|s| s.is_vowel) {
-                    segs.push(Segment::vowel("ɪ", false));
-                    segs.push(Segment::cons("t"));
-                    segs.push(Segment::vowel("i", false));
-                    penult_stress_hint = true;
-                    break;
-                }
-                if rem == "ia" && segs.iter().any(|s| s.is_vowel) {
-                    segs.push(Segment::vowel("iə", false));
-                    penult_stress_hint = true;
-                    break;
-                }
-                if rem == "le" && !is_ascii_vowel(chars[i - 1]) {
-                    segs.push(Segment::cons("ᵊl"));
-                    break;
-                }
-            }
-
-            // 4-letter clusters.
-            if rem.starts_with("eigh") {
-                segs.push(Segment::vowel("A", true));
-                i += 4;
-                continue;
-            }
-            if rem.starts_with("ough") {
-                segs.push(Segment::vowel(self.long_o(), true));
-                i += 4;
-                continue;
-            }
-            if rem.starts_with("augh") {
-                segs.push(Segment::vowel("ɔ", true));
-                i += 4;
-                continue;
-            }
-
-            // 3-letter clusters.
-            if rem.starts_with("igh") {
-                segs.push(Segment::vowel("I", true));
-                i += 3;
-                continue;
-            }
-            if rem.starts_with("tch") {
-                segs.push(Segment::cons("ʧ"));
-                i += 3;
-                continue;
-            }
-            if rem.starts_with("dge") {
-                segs.push(Segment::cons("ʤ"));
-                i += 3;
-                continue;
-            }
-            if rem.starts_with("sch") {
-                segs.push(Segment::cons("sk"));
-                i += 3;
-                continue;
-            }
-            if rem.starts_with("air") || rem.starts_with("are") && i + 3 == len {
-                segs.push(Segment::vowel(
-                    if self.dialect == Dialect::EnGb {
-                        "ɛː"
-                    } else {
-                        "ɛɹ"
-                    },
-                    true,
-                ));
-                i += 3;
-                continue;
-            }
-            if rem.starts_with("ear") || rem.starts_with("eer") {
-                segs.push(Segment::vowel(
-                    if self.dialect == Dialect::EnGb {
-                        "ɪə"
-                    } else {
-                        "ɪɹ"
-                    },
-                    true,
-                ));
-                i += 3;
-                continue;
-            }
-
-            // Word-initial consonant clusters.
-            if i == 0 && (rem.starts_with("kn") || rem.starts_with("gn")) {
-                segs.push(Segment::cons("n"));
-                i += 2;
-                continue;
-            }
-            if i == 0 && rem.starts_with("wr") {
-                segs.push(Segment::cons("ɹ"));
-                i += 2;
-                continue;
-            }
-            if i == 0 && rem.starts_with("ps") {
-                segs.push(Segment::cons("s"));
-                i += 2;
-                continue;
-            }
-
-            // 2-letter consonant digraphs.
-            if rem.starts_with("ch") {
-                segs.push(Segment::cons("ʧ"));
-                i += 2;
-                continue;
-            }
-            if rem.starts_with("sh") {
-                segs.push(Segment::cons("ʃ"));
-                i += 2;
-                continue;
-            }
-            if rem.starts_with("th") {
-                let voiced = i > 0
-                    && i + 2 < len
-                    && is_ascii_vowel(chars[i - 1])
-                    && is_ascii_vowel(chars[i + 2]);
-                segs.push(Segment::cons(if voiced { "ð" } else { "θ" }));
-                i += 2;
-                continue;
-            }
-            if rem.starts_with("ph") {
-                segs.push(Segment::cons("f"));
-                i += 2;
-                continue;
-            }
-            if rem.starts_with("wh") {
-                segs.push(Segment::cons("w"));
-                i += 2;
-                continue;
-            }
-            if rem.starts_with("qu") {
-                segs.push(Segment::cons("kw"));
-                i += 2;
-                continue;
-            }
-            if rem.starts_with("ck") {
-                segs.push(Segment::cons("k"));
-                i += 2;
-                continue;
-            }
-            if rem.starts_with("ng") {
-                segs.push(Segment::cons("ŋ"));
-                i += 2;
-                continue;
-            }
-            if rem == "mb" && i > 0 {
-                segs.push(Segment::cons("m"));
-                i += 2;
-                continue;
-            }
-            if rem.starts_with("gh") {
-                if i == 0 {
-                    segs.push(Segment::cons("ɡ"));
-                }
-                i += 2;
-                continue;
-            }
-
-            // R-controlled vowel pairs.
-            if rem.starts_with("ar") && (i + 2 == len || !is_ascii_vowel(chars[i + 2])) {
-                segs.push(Segment::vowel(
-                    if self.dialect == Dialect::EnGb {
-                        "ɑː"
-                    } else {
-                        "ɑɹ"
-                    },
-                    true,
-                ));
-                i += 2;
-                continue;
-            }
-            if rem.starts_with("or") && (i + 2 == len || !is_ascii_vowel(chars[i + 2])) {
-                segs.push(Segment::vowel(
-                    if self.dialect == Dialect::EnGb {
-                        "ɔː"
-                    } else {
-                        "ɔɹ"
-                    },
-                    true,
-                ));
-                i += 2;
-                continue;
-            }
-            if (rem.starts_with("er") || rem.starts_with("ir") || rem.starts_with("ur"))
-                && (i + 2 == len || !is_ascii_vowel(chars[i + 2]))
+            if i > 0
+                && self.try_match_end_suffix(&rem, &chars, i, &mut segs, &mut penult_stress_hint)
             {
-                let unstressed_er = rem == "er" && segs.iter().any(|s| s.is_vowel);
-                let ipa = if unstressed_er {
-                    if self.dialect == Dialect::EnGb {
-                        "ə"
-                    } else {
-                        "əɹ"
-                    }
-                } else if self.dialect == Dialect::EnGb {
-                    "ɜː"
-                } else {
-                    "ɜɹ"
-                };
-                segs.push(Segment::vowel(ipa, !unstressed_er));
-                i += 2;
+                break;
+            }
+
+            let cluster_consumed = self.try_match_cluster(&rem, &chars, i, &mut segs);
+            if cluster_consumed > 0 {
+                i += cluster_consumed;
                 continue;
             }
 
-            // Vowel digraphs.
-            if rem.starts_with("ee") || rem.starts_with("ea") {
-                segs.push(Segment::vowel("i", true));
-                i += 2;
-                continue;
-            }
-            if rem.starts_with("oo") {
-                let short_u = i + 2 < len && matches!(chars[i + 2], 'k' | 'd');
-                segs.push(Segment::vowel(if short_u { "ʊ" } else { "u" }, true));
-                i += 2;
-                continue;
-            }
-            if rem.starts_with("ai") || rem.starts_with("ay") {
-                segs.push(Segment::vowel("A", true));
-                i += 2;
-                continue;
-            }
-            if rem.starts_with("oi") || rem.starts_with("oy") {
-                segs.push(Segment::vowel("Y", true));
-                i += 2;
-                continue;
-            }
-            if rem.starts_with("ou") {
-                segs.push(Segment::vowel("W", true));
-                i += 2;
-                continue;
-            }
-            if rem.starts_with("ow") {
-                let end_o = i + 2 == len;
-                segs.push(Segment::vowel(
-                    if end_o { self.long_o() } else { "W" },
-                    true,
-                ));
-                i += 2;
-                continue;
-            }
-            if rem.starts_with("au") || rem.starts_with("aw") {
-                segs.push(Segment::vowel("ɔ", true));
-                i += 2;
-                continue;
-            }
-            if rem.starts_with("ie") {
-                let one_syl_end = i + 2 == len && !segs.iter().any(|s| s.is_vowel);
-                segs.push(Segment::vowel(if one_syl_end { "I" } else { "i" }, true));
-                i += 2;
-                continue;
-            }
-            if rem.starts_with("ei") || rem.starts_with("ey") {
-                let final_ey = rem == "ey" && segs.iter().any(|s| s.is_vowel);
-                segs.push(Segment::vowel(if final_ey { "i" } else { "A" }, !final_ey));
-                i += 2;
-                continue;
-            }
-            if rem.starts_with("oa") || rem.starts_with("oe") {
-                segs.push(Segment::vowel(self.long_o(), true));
-                i += 2;
-                continue;
-            }
-            if rem.starts_with("ew") || rem.starts_with("ue") || rem.starts_with("ui") {
-                segs.push(Segment::vowel("u", true));
-                i += 2;
-                continue;
-            }
-            if rem.starts_with("eu") {
-                segs.push(Segment::cons("j"));
-                segs.push(Segment::vowel("u", true));
-                i += 2;
+            let digraph_consumed = self.try_match_vowel_digraph(&rem, &chars, i, &mut segs);
+            if digraph_consumed > 0 {
+                i += digraph_consumed;
                 continue;
             }
 
-            // Single characters.
-            let ch = chars[i];
-            let next = chars.get(i + 1).copied();
-            let next2 = chars.get(i + 2).copied();
-
-            // Silent word-final 'e' after consonant when another vowel exists.
-            if ch == 'e' && i + 1 == len && segs.iter().any(|s| s.is_vowel) {
-                i += 1;
-                continue;
-            }
-
-            // Collapse doubled identical consonants (e.g. `tt` -> `t`).
-            if !is_ascii_vowel(ch) && next == Some(ch) && !matches!(ch, 'c' | 'g') {
-                i += 1;
-                continue;
-            }
-
-            // Magic-e check: `V + C + e` (or `V + C + es`) at word end.
-            let has_magic_e = is_ascii_vowel(ch)
-                && next.is_some_and(|c| c.is_ascii_alphabetic() && !is_ascii_vowel(c))
-                && ((next2 == Some('e') && i + 3 == len)
-                    || (next2 == Some('e') && chars.get(i + 3) == Some(&'s') && i + 4 == len));
-
-            // Open syllable before `-cea`/`-cia`/`-tia`/`-ia` (e.g. Rustacean).
-            let before_palatal_suffix = i + 2 < len
-                && !is_ascii_vowel(chars[i + 1])
-                && matches!(
-                    chars[i + 2..].iter().collect::<String>().as_str(),
-                    "ia" | "ious" | "eous" | "cean" | "cian" | "tian"
-                );
-
-            match ch {
-                'a' => {
-                    if i + 1 == len && segs.iter().any(|s| s.is_vowel) {
-                        segs.push(Segment::vowel("ə", false));
-                    } else if has_magic_e || before_palatal_suffix {
-                        if has_magic_e && segs.iter().any(|s| s.is_vowel) {
-                            final_stress_hint = true;
-                        }
-                        segs.push(Segment::vowel("A", true));
-                    } else {
-                        segs.push(Segment::vowel("æ", false));
-                    }
-                }
-                'e' => {
-                    if has_magic_e || before_palatal_suffix {
-                        if has_magic_e && segs.iter().any(|s| s.is_vowel) {
-                            final_stress_hint = true;
-                        }
-                        segs.push(Segment::vowel("i", true));
-                    } else {
-                        segs.push(Segment::vowel("ɛ", false));
-                    }
-                }
-                'i' => {
-                    if has_magic_e {
-                        if segs.iter().any(|s| s.is_vowel) {
-                            final_stress_hint = true;
-                        }
-                        segs.push(Segment::vowel("I", true));
-                    } else {
-                        segs.push(Segment::vowel("ɪ", false));
-                    }
-                }
-                'o' => {
-                    if i + 1 == len {
-                        segs.push(Segment::vowel(self.long_o(), true));
-                    } else if has_magic_e || before_palatal_suffix {
-                        if has_magic_e && segs.iter().any(|s| s.is_vowel) {
-                            final_stress_hint = true;
-                        }
-                        segs.push(Segment::vowel(self.long_o(), true));
-                    } else {
-                        segs.push(Segment::vowel(
-                            if self.dialect == Dialect::EnGb {
-                                "ɒ"
-                            } else {
-                                "ɑ"
-                            },
-                            false,
-                        ));
-                    }
-                }
-                'u' => {
-                    if has_magic_e {
-                        if segs.iter().any(|s| s.is_vowel) {
-                            final_stress_hint = true;
-                        }
-                        segs.push(Segment::vowel("u", true));
-                    } else {
-                        segs.push(Segment::vowel("ʌ", false));
-                    }
-                }
-                'y' => {
-                    if i == 0 && next.is_some_and(is_ascii_vowel) {
-                        segs.push(Segment::cons("j"));
-                    } else if i + 1 == len {
-                        let single_syl = !segs.iter().any(|s| s.is_vowel);
-                        segs.push(Segment::vowel(
-                            if single_syl { "I" } else { "i" },
-                            single_syl,
-                        ));
-                    } else {
-                        segs.push(Segment::vowel("ɪ", false));
-                    }
-                }
-                'b' => segs.push(Segment::cons("b")),
-                'c' => {
-                    let soft = next.is_some_and(|n| matches!(n, 'e' | 'i' | 'y'));
-                    segs.push(Segment::cons(if soft { "s" } else { "k" }));
-                }
-                'd' => segs.push(Segment::cons("d")),
-                'f' => segs.push(Segment::cons("f")),
-                'g' => {
-                    let soft = next.is_some_and(|n| matches!(n, 'e' | 'i' | 'y'));
-                    segs.push(Segment::cons(if soft { "ʤ" } else { "ɡ" }));
-                }
-                'h' => segs.push(Segment::cons("h")),
-                'j' => segs.push(Segment::cons("ʤ")),
-                'k' => segs.push(Segment::cons("k")),
-                'l' => segs.push(Segment::cons("l")),
-                'm' => segs.push(Segment::cons("m")),
-                'n' => segs.push(Segment::cons("n")),
-                'p' => segs.push(Segment::cons("p")),
-                'q' => segs.push(Segment::cons("k")),
-                'r' => segs.push(Segment::cons("ɹ")),
-                's' => {
-                    // Word-final `-es` / `-s` after voiced vowel/sonorant -> `z`.
-                    let voiced_final_s = i + 1 == len
-                        && i > 0
-                        && (is_ascii_vowel(chars[i - 1])
-                            || matches!(
-                                chars[i - 1],
-                                'b' | 'd' | 'g' | 'l' | 'm' | 'n' | 'r' | 'v'
-                            ));
-                    segs.push(Segment::cons(if voiced_final_s { "z" } else { "s" }));
-                }
-                't' => segs.push(Segment::cons("t")),
-                'v' => segs.push(Segment::cons("v")),
-                'w' => segs.push(Segment::cons("w")),
-                'x' => segs.push(Segment::cons(if i == 0 { "z" } else { "ks" })),
-                'z' => segs.push(Segment::cons("z")),
-                _ => {}
-            }
+            self.push_single_char(&chars, i, &mut segs, &mut final_stress_hint);
             i += 1;
         }
 
-        // If no vowel nuclei were emitted (e.g. "btrfs"), spell letter-by-letter.
         let vowel_indices: Vec<usize> = segs
             .iter()
             .enumerate()
@@ -682,17 +174,17 @@ impl EnglishOovFallback {
             return spell_acronym(word);
         }
 
-        let stressed_vowel_pos = choose_stressed_syllable(
+        let stressed_pos = choose_stressed_syllable(
             &lower,
             &vowel_indices,
             penult_stress_hint,
             final_stress_hint,
         );
-        let stressed_seg_idx = vowel_indices[stressed_vowel_pos];
+        let stressed_seg_idx = vowel_indices[stressed_pos];
 
         // Reduce a plain unstressed short `æ`/`ɑ`/`ɒ` right before the primary stress to `ə`.
-        if stressed_vowel_pos > 0 {
-            let prev_idx = vowel_indices[stressed_vowel_pos - 1];
+        if stressed_pos > 0 {
+            let prev_idx = vowel_indices[stressed_pos - 1];
             if !segs[prev_idx].tense && matches!(segs[prev_idx].ipa, "æ" | "ɑ" | "ɒ") {
                 segs[prev_idx].ipa = "ə";
             }
@@ -708,12 +200,461 @@ impl EnglishOovFallback {
         out
     }
 
-    const fn long_o(&self) -> &'static str {
+    fn try_match_end_suffix(
+        self,
+        rem: &str,
+        chars: &[char],
+        i: usize,
+        segs: &mut Vec<Segment>,
+        penult_hint: &mut bool,
+    ) -> bool {
+        let schwa_r = if self.dialect == Dialect::EnGb {
+            "ə"
+        } else {
+            "əɹ"
+        };
+        let has_prior_vowel = segs.iter().any(|s| s.is_vowel);
+
+        match rem {
+            "tion" | "cean" | "cian" | "tian" => {
+                push_c_v_c(segs, "ʃ", "ə", "n");
+                *penult_hint = true;
+            }
+            "sion" => {
+                let onset = if is_ascii_vowel(chars[i - 1]) {
+                    "ʒ"
+                } else {
+                    "ʃ"
+                };
+                push_c_v_c(segs, onset, "ə", "n");
+                *penult_hint = true;
+            }
+            "cious" | "tious" => {
+                push_c_v_c(segs, "ʃ", "ə", "s");
+                *penult_hint = true;
+            }
+            "cial" | "tial" => {
+                push_c_v_c(segs, "ʃ", "ə", "l");
+                *penult_hint = true;
+            }
+            "ious" | "eous" => {
+                segs.extend([Segment::vowel("iə", false), Segment::cons("s")]);
+                *penult_hint = true;
+            }
+            "ture" => {
+                segs.extend([Segment::cons("ʧ"), Segment::vowel(schwa_r, false)]);
+                *penult_hint = true;
+            }
+            "sure" => {
+                segs.extend([Segment::cons("ʒ"), Segment::vowel(schwa_r, false)]);
+                *penult_hint = true;
+            }
+            "ology" => {
+                segs.extend([
+                    Segment::vowel("ɑ", true),
+                    Segment::cons("l"),
+                    Segment::vowel("ə", false),
+                    Segment::cons("ʤ"),
+                    Segment::vowel("i", false),
+                ]);
+            }
+            "able" | "ible" => segs.extend([Segment::vowel("ə", false), Segment::cons("bᵊl")]),
+            "ment" => push_c_v_c(segs, "m", "ə", "nt"),
+            "ness" => push_c_v_c(segs, "n", "ə", "s"),
+            "less" => push_c_v_c(segs, "l", "ə", "s"),
+            "ing" if has_prior_vowel => {
+                segs.extend([Segment::vowel("ɪ", false), Segment::cons("ŋ")]);
+            }
+            "ity" if has_prior_vowel => {
+                segs.extend([
+                    Segment::vowel("ɪ", false),
+                    Segment::cons("t"),
+                    Segment::vowel("i", false),
+                ]);
+                *penult_hint = true;
+            }
+            "ia" if has_prior_vowel => {
+                segs.push(Segment::vowel("iə", false));
+                *penult_hint = true;
+            }
+            "le" if !is_ascii_vowel(chars[i - 1]) => segs.push(Segment::cons("ᵊl")),
+            _ => return false,
+        }
+        true
+    }
+
+    fn try_match_cluster(
+        self,
+        rem: &str,
+        chars: &[char],
+        i: usize,
+        segs: &mut Vec<Segment>,
+    ) -> usize {
+        const FIXED_CLUSTERS: &[(&str, &str, bool)] = &[
+            ("eigh", "A", true),
+            ("augh", "ɔ", true),
+            ("igh", "I", true),
+            ("tch", "ʧ", false),
+            ("dge", "ʤ", false),
+            ("sch", "sk", false),
+            ("ch", "ʧ", false),
+            ("sh", "ʃ", false),
+            ("ph", "f", false),
+            ("wh", "w", false),
+            ("qu", "kw", false),
+            ("ck", "k", false),
+            ("ng", "ŋ", false),
+        ];
+
+        let len = chars.len();
+        if rem.starts_with("ough") {
+            segs.push(Segment::vowel(self.long_o(), true));
+            return 4;
+        }
+        if rem.starts_with("air") || (rem.starts_with("are") && i + 3 == len) {
+            let ipa = if self.dialect == Dialect::EnGb {
+                "ɛː"
+            } else {
+                "ɛɹ"
+            };
+            segs.push(Segment::vowel(ipa, true));
+            return 3;
+        }
+        if rem.starts_with("ear") || rem.starts_with("eer") {
+            let ipa = if self.dialect == Dialect::EnGb {
+                "ɪə"
+            } else {
+                "ɪɹ"
+            };
+            segs.push(Segment::vowel(ipa, true));
+            return 3;
+        }
+        if i == 0 && (rem.starts_with("kn") || rem.starts_with("gn")) {
+            segs.push(Segment::cons("n"));
+            return 2;
+        }
+        if i == 0 && rem.starts_with("wr") {
+            segs.push(Segment::cons("ɹ"));
+            return 2;
+        }
+        if i == 0 && rem.starts_with("ps") {
+            segs.push(Segment::cons("s"));
+            return 2;
+        }
+        if rem.starts_with("th") {
+            let voiced = i > 0
+                && i + 2 < len
+                && is_ascii_vowel(chars[i - 1])
+                && is_ascii_vowel(chars[i + 2]);
+            segs.push(Segment::cons(if voiced { "ð" } else { "θ" }));
+            return 2;
+        }
+        if rem == "mb" && i > 0 {
+            segs.push(Segment::cons("m"));
+            return 2;
+        }
+        if rem.starts_with("gh") {
+            if i == 0 {
+                segs.push(Segment::cons("ɡ"));
+            }
+            return 2;
+        }
+        for &(pat, ipa, is_vowel) in FIXED_CLUSTERS {
+            if rem.starts_with(pat) {
+                segs.push(if is_vowel {
+                    Segment::vowel(ipa, true)
+                } else {
+                    Segment::cons(ipa)
+                });
+                return pat.len();
+            }
+        }
+        0
+    }
+
+    fn try_match_vowel_digraph(
+        self,
+        rem: &str,
+        chars: &[char],
+        i: usize,
+        segs: &mut Vec<Segment>,
+    ) -> usize {
+        let len = chars.len();
+        let next_is_non_vowel = chars.get(i + 2).is_none_or(|&c| !is_ascii_vowel(c));
+
+        if rem.starts_with("ar") && next_is_non_vowel {
+            segs.push(Segment::vowel(
+                if self.dialect == Dialect::EnGb {
+                    "ɑː"
+                } else {
+                    "ɑɹ"
+                },
+                true,
+            ));
+            return 2;
+        }
+        if rem.starts_with("or") && next_is_non_vowel {
+            segs.push(Segment::vowel(
+                if self.dialect == Dialect::EnGb {
+                    "ɔː"
+                } else {
+                    "ɔɹ"
+                },
+                true,
+            ));
+            return 2;
+        }
+        if (rem.starts_with("er") || rem.starts_with("ir") || rem.starts_with("ur"))
+            && next_is_non_vowel
+        {
+            let unstressed_er = rem == "er" && segs.iter().any(|s| s.is_vowel);
+            let ipa = if unstressed_er {
+                if self.dialect == Dialect::EnGb {
+                    "ə"
+                } else {
+                    "əɹ"
+                }
+            } else if self.dialect == Dialect::EnGb {
+                "ɜː"
+            } else {
+                "ɜɹ"
+            };
+            segs.push(Segment::vowel(ipa, !unstressed_er));
+            return 2;
+        }
+        if rem.starts_with("ee") || rem.starts_with("ea") {
+            segs.push(Segment::vowel("i", true));
+            return 2;
+        }
+        if rem.starts_with("oo") {
+            let short_u = i + 2 < len && matches!(chars[i + 2], 'k' | 'd');
+            segs.push(Segment::vowel(if short_u { "ʊ" } else { "u" }, true));
+            return 2;
+        }
+        if rem.starts_with("ai") || rem.starts_with("ay") {
+            segs.push(Segment::vowel("A", true));
+            return 2;
+        }
+        if rem.starts_with("oi") || rem.starts_with("oy") {
+            segs.push(Segment::vowel("Y", true));
+            return 2;
+        }
+        if rem.starts_with("ou") {
+            segs.push(Segment::vowel("W", true));
+            return 2;
+        }
+        if rem.starts_with("ow") {
+            let end_o = i + 2 == len;
+            segs.push(Segment::vowel(
+                if end_o { self.long_o() } else { "W" },
+                true,
+            ));
+            return 2;
+        }
+        if rem.starts_with("au") || rem.starts_with("aw") {
+            segs.push(Segment::vowel("ɔ", true));
+            return 2;
+        }
+        if rem.starts_with("ie") {
+            let one_syl_end = i + 2 == len && !segs.iter().any(|s| s.is_vowel);
+            segs.push(Segment::vowel(if one_syl_end { "I" } else { "i" }, true));
+            return 2;
+        }
+        if rem.starts_with("ei") || rem.starts_with("ey") {
+            let final_ey = rem == "ey" && segs.iter().any(|s| s.is_vowel);
+            segs.push(Segment::vowel(if final_ey { "i" } else { "A" }, !final_ey));
+            return 2;
+        }
+        if rem.starts_with("oa") || rem.starts_with("oe") {
+            segs.push(Segment::vowel(self.long_o(), true));
+            return 2;
+        }
+        if rem.starts_with("ew") || rem.starts_with("ue") || rem.starts_with("ui") {
+            segs.push(Segment::vowel("u", true));
+            return 2;
+        }
+        if rem.starts_with("eu") {
+            segs.extend([Segment::cons("j"), Segment::vowel("u", true)]);
+            return 2;
+        }
+        0
+    }
+
+    fn push_single_char(
+        self,
+        chars: &[char],
+        i: usize,
+        segs: &mut Vec<Segment>,
+        final_hint: &mut bool,
+    ) {
+        let len = chars.len();
+        let ch = chars[i];
+        let next = chars.get(i + 1).copied();
+
+        if ch == 'e' && i + 1 == len && segs.iter().any(|s| s.is_vowel) {
+            return;
+        }
+        if !is_ascii_vowel(ch) && next == Some(ch) && !matches!(ch, 'c' | 'g') {
+            return;
+        }
+
+        if is_ascii_vowel(ch) || ch == 'y' {
+            self.push_single_vowel_or_y(chars, i, segs, final_hint);
+        } else {
+            push_single_consonant(chars, i, segs);
+        }
+    }
+
+    fn push_single_vowel_or_y(
+        self,
+        chars: &[char],
+        i: usize,
+        segs: &mut Vec<Segment>,
+        final_hint: &mut bool,
+    ) {
+        let len = chars.len();
+        let ch = chars[i];
+        let next = chars.get(i + 1).copied();
+        let next2 = chars.get(i + 2).copied();
+
+        let has_magic_e = is_ascii_vowel(ch)
+            && next.is_some_and(|c| c.is_ascii_alphabetic() && !is_ascii_vowel(c))
+            && ((next2 == Some('e') && i + 3 == len)
+                || (next2 == Some('e') && chars.get(i + 3) == Some(&'s') && i + 4 == len));
+
+        let before_palatal = i + 2 < len
+            && !is_ascii_vowel(chars[i + 1])
+            && matches!(
+                chars[i + 2..].iter().collect::<String>().as_str(),
+                "ia" | "ious" | "eous" | "cean" | "cian" | "tian"
+            );
+
+        let long = has_magic_e || before_palatal;
+        if has_magic_e && segs.iter().any(|s| s.is_vowel) {
+            *final_hint = true;
+        }
+
+        match ch {
+            'a' => {
+                if i + 1 == len && segs.iter().any(|s| s.is_vowel) {
+                    segs.push(Segment::vowel("ə", false));
+                } else if long {
+                    segs.push(Segment::vowel("A", true));
+                } else {
+                    segs.push(Segment::vowel("æ", false));
+                }
+            }
+            'e' => segs.push(if long {
+                Segment::vowel("i", true)
+            } else {
+                Segment::vowel("ɛ", false)
+            }),
+            'i' => segs.push(if has_magic_e {
+                Segment::vowel("I", true)
+            } else {
+                Segment::vowel("ɪ", false)
+            }),
+            'o' => {
+                let short_o = if self.dialect == Dialect::EnGb {
+                    "ɒ"
+                } else {
+                    "ɑ"
+                };
+                segs.push(if i + 1 == len || long {
+                    Segment::vowel(self.long_o(), true)
+                } else {
+                    Segment::vowel(short_o, false)
+                });
+            }
+            'u' => segs.push(if has_magic_e {
+                Segment::vowel("u", true)
+            } else {
+                Segment::vowel("ʌ", false)
+            }),
+            'y' => {
+                if i == 0 && next.is_some_and(is_ascii_vowel) {
+                    segs.push(Segment::cons("j"));
+                } else if i + 1 == len {
+                    let single_syl = !segs.iter().any(|s| s.is_vowel);
+                    segs.push(Segment::vowel(
+                        if single_syl { "I" } else { "i" },
+                        single_syl,
+                    ));
+                } else {
+                    segs.push(Segment::vowel("ɪ", false));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    const fn long_o(self) -> &'static str {
         match self.dialect {
             Dialect::EnUs => "O",
             Dialect::EnGb => "Q",
         }
     }
+}
+
+fn push_c_v_c(segs: &mut Vec<Segment>, c1: &'static str, v: &'static str, c2: &'static str) {
+    segs.extend([
+        Segment::cons(c1),
+        Segment::vowel(v, false),
+        Segment::cons(c2),
+    ]);
+}
+
+fn push_single_consonant(chars: &[char], i: usize, segs: &mut Vec<Segment>) {
+    let len = chars.len();
+    let next = chars.get(i + 1).copied();
+    let soft = next.is_some_and(|n| matches!(n, 'e' | 'i' | 'y'));
+    let ipa = match chars[i] {
+        'b' => "b",
+        'c' => {
+            if soft {
+                "s"
+            } else {
+                "k"
+            }
+        }
+        'd' => "d",
+        'f' => "f",
+        'g' => {
+            if soft {
+                "ʤ"
+            } else {
+                "ɡ"
+            }
+        }
+        'h' => "h",
+        'j' => "ʤ",
+        'k' | 'q' => "k",
+        'l' => "l",
+        'm' => "m",
+        'n' => "n",
+        'p' => "p",
+        'r' => "ɹ",
+        's' => {
+            let voiced = i + 1 == len
+                && i > 0
+                && (is_ascii_vowel(chars[i - 1])
+                    || matches!(chars[i - 1], 'b' | 'd' | 'g' | 'l' | 'm' | 'n' | 'r' | 'v'));
+            if voiced { "z" } else { "s" }
+        }
+        't' => "t",
+        'v' => "v",
+        'w' => "w",
+        'x' => {
+            if i == 0 {
+                "z"
+            } else {
+                "ks"
+            }
+        }
+        'z' => "z",
+        _ => return,
+    };
+    segs.push(Segment::cons(ipa));
 }
 
 impl Default for EnglishOovFallback {
@@ -726,7 +667,7 @@ impl Fallback for EnglishOovFallback {
     fn phonemize(&self, word: &str) -> Result<String, FallbackError> {
         self.phonemize_word(word)
             .ok_or_else(|| FallbackError::NoPhonemes {
-                word: word.to_string(),
+                word: word.to_owned(),
             })
     }
 }
@@ -761,6 +702,10 @@ fn choose_stressed_syllable(
     penult_hint: bool,
     final_hint: bool,
 ) -> usize {
+    const PREFIXES: &[&str] = &[
+        "un", "re", "de", "be", "in", "im", "ex", "dis", "mis", "sub", "pre", "pro", "con", "com",
+    ];
+
     let n = vowel_indices.len();
     if n <= 1 {
         return 0;
@@ -771,11 +716,6 @@ fn choose_stressed_syllable(
     if penult_hint {
         return n - 2;
     }
-
-    // Check common unstressed prefixes when there are at least 2 syllables.
-    const PREFIXES: &[&str] = &[
-        "un", "re", "de", "be", "in", "im", "ex", "dis", "mis", "sub", "pre", "pro", "con", "com",
-    ];
     if n >= 3 && PREFIXES.iter().any(|p| lower.starts_with(p)) {
         return 1;
     }
@@ -820,7 +760,7 @@ fn is_consonant_acronym(s: &str) -> bool {
 fn spell_acronym(s: &str) -> String {
     let letters: Vec<char> = s
         .chars()
-        .filter(|c| c.is_ascii_alphabetic())
+        .filter(char::is_ascii_alphabetic)
         .map(|c| c.to_ascii_lowercase())
         .collect();
     if letters.is_empty() {

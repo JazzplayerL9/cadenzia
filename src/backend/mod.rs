@@ -22,6 +22,11 @@ pub trait AcousticBackend: Send + Sync {
     fn max_tokens(&self) -> usize;
 
     /// Synthesizes raw mono waveform samples for a sequence of unpadded token IDs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::Inference`](crate::CadenziaError::Inference) if backend
+    /// inference fails.
     fn synthesize_tokens(
         &self,
         unpadded_tokens: &[i64],

@@ -1,6 +1,7 @@
 //! High-level `TtsEngine` builder, one-shot synthesis, and lazy streaming API.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -44,6 +45,17 @@ pub struct TtsEngineBuilder {
     text_overrides: HashMap<String, String>,
     ipa_overrides: HashMap<String, String>,
     max_chunk_chars: usize,
+}
+
+impl fmt::Debug for TtsEngineBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TtsEngineBuilder")
+            .field("has_model", &self.model.is_some())
+            .field("has_voices", &self.voices.is_some())
+            .field("threads", &self.threads)
+            .field("max_chunk_chars", &self.max_chunk_chars)
+            .finish_non_exhaustive()
+    }
 }
 
 impl TtsEngineBuilder {
@@ -105,14 +117,14 @@ impl TtsEngineBuilder {
     /// paths were not explicitly provided.
     #[cfg(feature = "download")]
     #[must_use]
-    pub fn auto_download(mut self) -> Self {
+    pub const fn auto_download(mut self) -> Self {
         self.auto_download = true;
         self
     }
 
     /// Sets the ONNX Runtime intra-op CPU thread count.
     #[must_use]
-    pub fn threads(mut self, threads: usize) -> Self {
+    pub const fn threads(mut self, threads: usize) -> Self {
         self.threads = Some(threads);
         self
     }
@@ -165,6 +177,11 @@ impl TtsEngineBuilder {
     }
 
     /// Builds the [`TtsEngine`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::ModelLoad`], [`CadenziaError::VoiceFormat`],
+    /// or download/I/O errors if required assets cannot be loaded or verified.
     pub fn build(self) -> Result<TtsEngine> {
         #[cfg(feature = "download")]
         let (dl_model, dl_voices) =
@@ -221,26 +238,24 @@ impl TtsEngineBuilder {
             }
         };
 
-        let normalizer: Arc<dyn TextNormalizer> = match self.normalizer {
-            Some(n) => n,
-            None => {
-                let mut norm = DefaultNormalizer::new();
-                for (w, r) in self.text_overrides {
-                    norm.add_override(w, r);
-                }
-                Arc::new(norm)
+        let normalizer: Arc<dyn TextNormalizer> = if let Some(n) = self.normalizer {
+            n
+        } else {
+            let mut norm = DefaultNormalizer::new();
+            for (w, r) in self.text_overrides {
+                norm.add_override(w, r);
             }
+            Arc::new(norm)
         };
 
-        let phonemizer: Arc<dyn Phonemizer> = match self.phonemizer {
-            Some(p) => p,
-            None => {
-                let mut g2p = MisakiPhonemizer::new();
-                for (w, ipa) in self.ipa_overrides {
-                    g2p.add_ipa_override(w, ipa);
-                }
-                Arc::new(g2p)
+        let phonemizer: Arc<dyn Phonemizer> = if let Some(p) = self.phonemizer {
+            p
+        } else {
+            let mut g2p = MisakiPhonemizer::new();
+            for (w, ipa) in self.ipa_overrides {
+                g2p.add_ipa_override(w, ipa);
             }
+            Arc::new(g2p)
         };
 
         Ok(TtsEngine {
@@ -268,6 +283,16 @@ pub struct TtsEngine {
     max_chunk_chars: usize,
 }
 
+impl fmt::Debug for TtsEngine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TtsEngine")
+            .field("sample_rate", &self.sample_rate())
+            .field("voices_count", &self.voices.voice_names().len())
+            .field("max_chunk_chars", &self.max_chunk_chars)
+            .finish_non_exhaustive()
+    }
+}
+
 impl TtsEngine {
     /// Starts configuring a new [`TtsEngine`].
     #[must_use]
@@ -288,6 +313,12 @@ impl TtsEngine {
     }
 
     /// Synthesizes `text` into a complete mono PCM [`AudioBuffer`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::EmptyInput`], [`CadenziaError::InvalidParameter`],
+    /// [`CadenziaError::VoiceNotFound`], [`CadenziaError::Phonemizer`], or
+    /// [`CadenziaError::Inference`] on invalid inputs or synthesis failure.
     pub fn synthesize(&self, text: &str, params: &VoiceParams) -> Result<AudioBuffer> {
         params.validate()?;
         let normalized = self.normalizer.normalize(text);
@@ -341,6 +372,11 @@ impl TtsEngine {
 
     /// Lazily synthesizes `text` chunk-by-chunk as an iterator of [`AudioChunk`]s
     /// for low time-to-first-audio streaming playback.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::EmptyInput`], [`CadenziaError::InvalidParameter`], or
+    /// [`CadenziaError::VoiceNotFound`] if the text or voice configuration is invalid.
     pub fn stream<'a>(
         &'a self,
         text: &'a str,
@@ -367,6 +403,10 @@ impl TtsEngine {
 
     /// Streams synthesized audio chunks into an existing [`AudioPlayer`](crate::AudioPlayer)
     /// as soon as each chunk is generated.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if text validation, phonemization, or inference fails.
     #[cfg(feature = "playback")]
     pub fn speak_to(
         &self,
@@ -382,6 +422,11 @@ impl TtsEngine {
     }
 
     /// Synthesizes `text` and streams it to the default system speakers, blocking until finished.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::Audio`] if no default playback device is available, or any
+    /// synthesis error from [`TtsEngine::speak_to`].
     #[cfg(feature = "playback")]
     pub fn speak_blocking(&self, text: &str, params: &VoiceParams) -> Result<()> {
         let player = crate::playback::AudioPlayer::try_default()?;
@@ -418,6 +463,15 @@ pub struct SynthesisStream<'a> {
     chunks: std::vec::IntoIter<TextChunk>,
     next_index: usize,
     yielded_any: bool,
+}
+
+impl fmt::Debug for SynthesisStream<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SynthesisStream")
+            .field("next_index", &self.next_index)
+            .field("remaining_chunks", &self.chunks.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Iterator for SynthesisStream<'_> {

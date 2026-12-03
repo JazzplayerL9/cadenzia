@@ -1,5 +1,6 @@
 //! ONNX Runtime (`ort`) backend for Kokoro-style acoustic models.
 
+use std::fmt;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -23,7 +24,9 @@ fn shared_environment() -> Result<Environment> {
         .lock()
         .map_err(|e| CadenziaError::ModelLoad(format!("ORT environment mutex poisoned: {e}")))?;
     if let Some(env) = guard.as_ref() {
-        return Ok(env.clone());
+        let cloned = env.clone();
+        drop(guard);
+        return Ok(cloned);
     }
     let env = ort::init()
         .with_name("cadenzia")
@@ -31,6 +34,7 @@ fn shared_environment() -> Result<Environment> {
         .build()
         .map_err(|e| CadenziaError::ModelLoad(format!("failed to init ONNX Runtime: {e}")))?;
     *guard = Some(env.clone());
+    drop(guard);
     Ok(env)
 }
 
@@ -51,8 +55,22 @@ pub struct KokoroOnnxBackend {
     sample_rate: u32,
 }
 
+impl fmt::Debug for KokoroOnnxBackend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KokoroOnnxBackend")
+            .field("sig", &self.sig)
+            .field("sample_rate", &self.sample_rate)
+            .finish_non_exhaustive()
+    }
+}
+
 impl KokoroOnnxBackend {
     /// Loads a Kokoro ONNX model from disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::ModelLoad`] if ONNX Runtime fails to initialize,
+    /// the model cannot be loaded, or its graph inputs/outputs are incompatible.
     pub fn from_file(path: impl AsRef<Path>, threads: Option<usize>) -> Result<Self> {
         let env = shared_environment()?;
         let mut builder = Session::builder(&env)
@@ -74,6 +92,11 @@ impl KokoroOnnxBackend {
     }
 
     /// Loads a Kokoro ONNX model from an in-memory byte slice.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::ModelLoad`] if ONNX Runtime fails to initialize,
+    /// the model bytes are invalid, or its graph inputs/outputs are incompatible.
     pub fn from_memory(bytes: &[u8], threads: Option<usize>) -> Result<Self> {
         let env = shared_environment()?;
         let mut builder = Session::builder(&env)
@@ -127,14 +150,14 @@ fn inspect_signature(session: &Session) -> Result<GraphSignature> {
             _ => 0,
         };
         if name == "tokens" || name == "input_ids" {
-            tokens_name = Some(name.to_string());
+            tokens_name = Some(name.to_owned());
         } else if name == "style" {
-            style_name = Some(name.to_string());
+            style_name = Some(name.to_owned());
             if rank == 2 || rank == 3 {
                 style_rank = rank;
             }
         } else if name == "speed" {
-            speed_name = Some(name.to_string());
+            speed_name = Some(name.to_owned());
             speed_rank = rank;
         }
     }
@@ -152,7 +175,7 @@ fn inspect_signature(session: &Session) -> Result<GraphSignature> {
         .find(|o| o.name() == "audio" || o.name() == "waveform")
         .unwrap_or(&outputs[0])
         .name()
-        .to_string();
+        .to_owned();
 
     Ok(GraphSignature {
         tokens_name,
@@ -225,6 +248,9 @@ impl AcousticBackend for KokoroOnnxBackend {
             .try_extract_tensor::<f32>()
             .map_err(|e| CadenziaError::Inference(format!("output tensor extract failed: {e}")))?;
 
-        Ok(slice.to_vec())
+        let samples = slice.to_vec();
+        drop(outputs);
+        drop(session);
+        Ok(samples)
     }
 }

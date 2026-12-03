@@ -24,6 +24,10 @@ pub struct VoiceData {
 
 impl VoiceData {
     /// Creates a `VoiceData` from one or more 256-dimensional style vectors.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::VoiceFormat`] if `vectors` is empty.
     pub fn new(vectors: Vec<[f32; STYLE_DIM]>) -> Result<Self> {
         if vectors.is_empty() {
             return Err(CadenziaError::VoiceFormat(
@@ -35,13 +39,13 @@ impl VoiceData {
 
     /// Number of token-length slots stored in this voice.
     #[must_use]
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.vectors.len()
     }
 
     /// Returns `true` if no vectors are present (always `false` for valid `VoiceData`).
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.vectors.is_empty()
     }
 
@@ -66,18 +70,31 @@ impl VoiceStore {
         Self::default()
     }
 
-    /// Loads voices from a NumPy `.npz` archive (such as Kokoro's `voices-v1.0.bin`).
+    /// Loads voices from a `NumPy` `.npz` archive (such as Kokoro's `voices-v1.0.bin`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::Io`] or [`CadenziaError::VoiceFormat`] if the file cannot be
+    /// opened or parsed.
     pub fn from_npz_file(path: impl AsRef<Path>) -> Result<Self> {
         let file = File::open(path)?;
         Self::from_npz_reader(file)
     }
 
     /// Loads voices from an in-memory `.npz` archive slice.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::VoiceFormat`] if the archive is malformed or contains no voices.
     pub fn from_npz_bytes(bytes: &[u8]) -> Result<Self> {
         Self::from_npz_reader(Cursor::new(bytes))
     }
 
     /// Loads voices from any seekable reader over a `.npz` archive.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::Io`] or [`CadenziaError::VoiceFormat`] if reading or parsing fails.
     pub fn from_npz_reader<R: Read + std::io::Seek>(reader: R) -> Result<Self> {
         let mut archive = ZipArchive::new(reader)
             .map_err(|e| CadenziaError::VoiceFormat(format!("invalid .npz archive: {e}")))?;
@@ -87,12 +104,12 @@ impl VoiceStore {
             let mut entry = archive
                 .by_index(i)
                 .map_err(|e| CadenziaError::VoiceFormat(format!("zip entry error: {e}")))?;
-            let raw_name = entry.name().to_string();
+            let raw_name = entry.name().to_owned();
             let Some(stem) = raw_name.strip_suffix(".npy") else {
                 continue;
             };
             // Strip any directory prefix if present inside the archive.
-            let name = stem.rsplit('/').next().unwrap_or(stem).to_string();
+            let name = stem.rsplit('/').next().unwrap_or(stem).to_owned();
 
             let mut buf = Vec::with_capacity(entry.size() as usize);
             entry.read_to_end(&mut buf)?;
@@ -110,6 +127,11 @@ impl VoiceStore {
     }
 
     /// Loads a single raw little-endian `f32` voice embedding file (256 floats or `N * 256` floats).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::Io`] or [`CadenziaError::VoiceFormat`] if the file cannot be
+    /// read or its byte length is invalid.
     pub fn insert_raw_f32_file(
         &mut self,
         name: impl Into<String>,
@@ -148,6 +170,11 @@ impl VoiceStore {
     }
 
     /// Resolves and blends the 256-d style vector for the given parameters and token length.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::InvalidParameter`] or [`CadenziaError::VoiceNotFound`] if
+    /// parameters are invalid or any referenced speaker ID is missing.
     pub fn resolve_style(
         &self,
         params: &VoiceParams,
@@ -175,7 +202,7 @@ impl VoiceStore {
         let p_vec = primary.vector_for_token_len(token_len);
         let p_w = primary_weight / norm_denom;
         for (dst, &src) in out.iter_mut().zip(p_vec.iter()) {
-            *dst += src * p_w;
+            *dst = src.mul_add(p_w, *dst);
         }
 
         for (name, weight) in &params.blends {
@@ -186,7 +213,7 @@ impl VoiceStore {
             let vec = v.vector_for_token_len(token_len);
             let w = *weight / norm_denom;
             for (dst, &src) in out.iter_mut().zip(vec.iter()) {
-                *dst += src * w;
+                *dst = src.mul_add(w, *dst);
             }
         }
 
@@ -243,42 +270,42 @@ impl VoiceParams {
 
     /// Sets the speaking rate multiplier (valid range `0.25..=3.0`).
     #[must_use]
-    pub fn speed(mut self, speed: f32) -> Self {
+    pub const fn speed(mut self, speed: f32) -> Self {
         self.speed = speed;
         self
     }
 
     /// Scales inter-chunk pauses (`0.0` removes inserted pauses; `1.0` is natural).
     #[must_use]
-    pub fn pause_scale(mut self, scale: f32) -> Self {
+    pub const fn pause_scale(mut self, scale: f32) -> Self {
         self.pause_scale = scale;
         self
     }
 
     /// Sets chunk crossfade overlap in milliseconds (`0.0..=100.0`).
     #[must_use]
-    pub fn crossfade_ms(mut self, ms: f32) -> Self {
+    pub const fn crossfade_ms(mut self, ms: f32) -> Self {
         self.crossfade_ms = ms;
         self
     }
 
     /// Enables or disables per-chunk leading/trailing silence trimming.
     #[must_use]
-    pub fn trim_silence(mut self, enabled: bool) -> Self {
+    pub const fn trim_silence(mut self, enabled: bool) -> Self {
         self.trim_silence = enabled;
         self
     }
 
     /// Sets target RMS loudness in dBFS (`None` disables normalization).
     #[must_use]
-    pub fn target_rms_db(mut self, db: Option<f32>) -> Self {
+    pub const fn target_rms_db(mut self, db: Option<f32>) -> Self {
         self.target_rms_db = db;
         self
     }
 
     /// Explicitly overrides the English dialect instead of inferring from voice name.
     #[must_use]
-    pub fn dialect(mut self, dialect: Dialect) -> Self {
+    pub const fn dialect(mut self, dialect: Dialect) -> Self {
         self.dialect = Some(dialect);
         self
     }
@@ -291,6 +318,10 @@ impl VoiceParams {
     }
 
     /// Validates parameter ranges before inference.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::InvalidParameter`] if any field is out of range or non-finite.
     pub fn validate(&self) -> Result<()> {
         if self.voice.trim().is_empty() {
             return Err(CadenziaError::InvalidParameter(

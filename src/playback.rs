@@ -1,5 +1,6 @@
 //! Opt-in OS speaker playback backed by `rodio` (MIT / Apache-2.0).
 
+use std::fmt;
 use std::num::NonZero;
 
 use rodio::buffer::SamplesBuffer;
@@ -14,8 +15,21 @@ pub struct AudioPlayer {
     player: Player,
 }
 
+impl fmt::Debug for AudioPlayer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AudioPlayer")
+            .field("empty", &self.is_empty())
+            .finish()
+    }
+}
+
 impl AudioPlayer {
     /// Opens the default OS audio output device.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::Audio`] if no default audio output device is available
+    /// or opening the stream fails.
     pub fn try_default() -> Result<Self> {
         let mut sink = DeviceSinkBuilder::open_default_sink()
             .map_err(|e| CadenziaError::Audio(format!("failed to open default audio sink: {e}")))?;
@@ -35,8 +49,7 @@ impl AudioPlayer {
         let Some(rate) = NonZero::new(sample_rate) else {
             return;
         };
-        let channels = NonZero::new(1).expect("1 is non-zero");
-        let source = SamplesBuffer::new(channels, rate, samples);
+        let source = SamplesBuffer::new(NonZero::<u16>::MIN, rate, samples);
         self.player.append(source);
     }
 

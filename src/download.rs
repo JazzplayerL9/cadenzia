@@ -41,6 +41,10 @@ pub const KOKORO_VOICES_V1: AssetSpec = AssetSpec {
 };
 
 /// Returns the default cache directory for Cadenzia model assets.
+///
+/// # Errors
+///
+/// Returns [`CadenziaError::Download`] if the platform cache directory cannot be determined.
 pub fn default_cache_dir() -> Result<PathBuf> {
     let base = dirs::cache_dir().ok_or_else(|| {
         CadenziaError::Download("could not determine platform cache directory".into())
@@ -50,6 +54,10 @@ pub fn default_cache_dir() -> Result<PathBuf> {
 
 /// Ensures both the default Kokoro int8 model and voices bundle are present and verified
 /// in [`default_cache_dir`], downloading them if missing.
+///
+/// # Errors
+///
+/// Returns an error if downloading, filesystem I/O, or SHA-256 verification fails.
 pub fn ensure_default_assets() -> Result<(PathBuf, PathBuf)> {
     let dir = default_cache_dir()?;
     let model = ensure_asset(&dir, &KOKORO_INT8_MODEL)?;
@@ -58,6 +66,11 @@ pub fn ensure_default_assets() -> Result<(PathBuf, PathBuf)> {
 }
 
 /// Ensures a single asset exists inside `dir` and matches its expected SHA-256 digest.
+///
+/// # Errors
+///
+/// Returns [`CadenziaError::Download`], [`CadenziaError::ChecksumMismatch`], or
+/// [`CadenziaError::Io`] if fetching, verifying, or writing the file fails.
 pub fn ensure_asset(dir: &Path, spec: &AssetSpec) -> Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let dest = dir.join(spec.filename);
@@ -76,7 +89,7 @@ pub fn ensure_asset(dir: &Path, spec: &AssetSpec) -> Result<PathBuf> {
     let mut reader = response.into_body().into_reader();
     let mut hasher = Sha256::new();
     let mut out = File::create(&part_path)?;
-    let mut buf = [0_u8; 64 * 1024];
+    let mut buf = vec![0_u8; 64 * 1024];
 
     loop {
         let n = reader
@@ -95,7 +108,7 @@ pub fn ensure_asset(dir: &Path, spec: &AssetSpec) -> Result<PathBuf> {
     if actual != spec.sha256 {
         let _ = fs::remove_file(&part_path);
         return Err(CadenziaError::ChecksumMismatch {
-            expected: spec.sha256.to_string(),
+            expected: spec.sha256.to_owned(),
             actual,
         });
     }
@@ -107,7 +120,7 @@ pub fn ensure_asset(dir: &Path, spec: &AssetSpec) -> Result<PathBuf> {
 fn sha256_file(path: &Path) -> Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
-    let mut buf = [0_u8; 64 * 1024];
+    let mut buf = vec![0_u8; 64 * 1024];
     loop {
         let n = file.read(&mut buf)?;
         if n == 0 {

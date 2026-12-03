@@ -28,6 +28,10 @@ impl AudioBuffer {
     }
 
     /// Resamples this buffer to `target_sample_rate` Hz using a pure-Rust windowed-sinc filter.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::InvalidParameter`] if either sample rate is `0`.
     pub fn resample(&self, target_sample_rate: u32) -> Result<Self> {
         let samples = resample_mono(&self.samples, self.sample_rate, target_sample_rate)?;
         Ok(Self {
@@ -47,12 +51,16 @@ impl AudioBuffer {
                 } else {
                     0.0
                 };
-                (clamped * i16::MAX as f32).round() as i16
+                (clamped * f32::from(i16::MAX)).round() as i16
             })
             .collect()
     }
 
     /// Writes the audio buffer as a 16-bit mono PCM WAV file.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::Audio`] if the WAV file cannot be created or written.
     #[cfg(feature = "wav")]
     pub fn save_wav(&self, path: impl AsRef<Path>) -> Result<()> {
         let spec = hound::WavSpec {
@@ -75,6 +83,10 @@ impl AudioBuffer {
     }
 
     /// Encodes the audio buffer into an in-memory 16-bit mono PCM WAV byte vector.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::Audio`] if WAV encoding fails.
     #[cfg(feature = "wav")]
     pub fn to_wav_bytes(&self) -> Result<Vec<u8>> {
         let spec = hound::WavSpec {
@@ -124,6 +136,10 @@ impl AudioChunk {
     }
 
     /// Resamples this chunk to `target_sample_rate` Hz using a pure-Rust windowed-sinc filter.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::InvalidParameter`] if either sample rate is `0`.
     pub fn resample(&self, target_sample_rate: u32) -> Result<Self> {
         let samples = resample_mono(&self.samples, self.sample_rate, target_sample_rate)?;
         Ok(Self {
@@ -137,7 +153,13 @@ impl AudioChunk {
 
 /// Resamples mono PCM `samples` from `src_rate` Hz to `dst_rate` Hz using a
 /// Hann-windowed sinc interpolation filter with automatic anti-aliasing when downsampling.
+///
+/// # Errors
+///
+/// Returns [`CadenziaError::InvalidParameter`] if `src_rate` or `dst_rate` is `0`.
 pub fn resample_mono(samples: &[f32], src_rate: u32, dst_rate: u32) -> Result<Vec<f32>> {
+    const HALF_WIDTH: f64 = 8.0;
+
     if src_rate == 0 || dst_rate == 0 {
         return Err(CadenziaError::InvalidParameter(format!(
             "sample rates must be non-zero (got {src_rate} -> {dst_rate})"
@@ -147,7 +169,6 @@ pub fn resample_mono(samples: &[f32], src_rate: u32, dst_rate: u32) -> Result<Ve
         return Ok(samples.to_vec());
     }
 
-    const HALF_WIDTH: f64 = 8.0;
     let cutoff = (f64::from(dst_rate) / f64::from(src_rate)).min(1.0);
     let half_support = (HALF_WIDTH / cutoff).ceil() as isize;
     let ratio = f64::from(src_rate) / f64::from(dst_rate);
@@ -176,9 +197,9 @@ pub fn resample_mono(samples: &[f32], src_rate: u32, dst_rate: u32) -> Result<Ve
                 let pi_x = std::f64::consts::PI * dx;
                 (pi_x * cutoff).sin() / pi_x
             };
-            let win = 0.5 * (1.0 + (std::f64::consts::PI * scaled / HALF_WIDTH).cos());
+            let win = f64::midpoint(1.0, (std::f64::consts::PI * scaled / HALF_WIDTH).cos());
             let w = sinc * win;
-            acc += f64::from(samples[j as usize]) * w;
+            acc = f64::mul_add(f64::from(samples[j as usize]), w, acc);
             w_sum += w;
         }
 
@@ -250,7 +271,7 @@ pub fn append_with_crossfade(dst: &mut Vec<f32>, src: &[f32], crossfade_samples:
         let t = (i as f32 + 0.5) / overlap as f32;
         let fade_out = (0.5 * PI * t).cos();
         let fade_in = (0.5 * PI * t).sin();
-        dst[dst_start + i] = dst[dst_start + i] * fade_out + src[i] * fade_in;
+        dst[dst_start + i] = src[i].mul_add(fade_in, dst[dst_start + i] * fade_out);
     }
     dst.extend_from_slice(&src[overlap..]);
 }
@@ -258,6 +279,10 @@ pub fn append_with_crossfade(dst: &mut Vec<f32>, src: &[f32], crossfade_samples:
 /// Normalizes audio toward `target_rms_db` (dBFS) and applies a smooth `tanh` soft-limiter
 /// below `0.98` so loud peaks never harshly clip.
 pub fn normalize_and_limit(samples: &mut [f32], target_rms_db: Option<f32>) {
+    // Soft-knee limiter above 0.90 toward 0.98 ceiling.
+    const KNEE: f32 = 0.90;
+    const HEADROOM: f32 = 0.08;
+
     if samples.is_empty() {
         return;
     }
@@ -288,14 +313,11 @@ pub fn normalize_and_limit(samples: &mut [f32], target_rms_db: Option<f32>) {
         }
     }
 
-    // Soft-knee limiter above 0.90 toward 0.98 ceiling.
-    const KNEE: f32 = 0.90;
-    const HEADROOM: f32 = 0.08;
     for s in samples.iter_mut() {
         let abs = s.abs();
         if abs > KNEE {
             let excess = (abs - KNEE) / HEADROOM;
-            let limited = KNEE + HEADROOM * excess.tanh();
+            let limited = HEADROOM.mul_add(excess.tanh(), KNEE);
             *s = s.signum() * limited;
         }
     }
@@ -379,7 +401,7 @@ mod tests {
                 let t = (i + margin) as f64 / f64::from(target_sr);
                 let expected = 0.5 * (2.0 * std::f64::consts::PI * 440.0 * t).sin();
                 let diff = f64::from(actual) - expected;
-                sq_err += diff * diff;
+                sq_err = diff.mul_add(diff, sq_err);
                 count += 1;
             }
             let rmse = (sq_err / count as f64).sqrt();
