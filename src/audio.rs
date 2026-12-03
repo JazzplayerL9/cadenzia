@@ -427,4 +427,84 @@ mod tests {
         // Zero sample rate rejected
         assert!(buf.resample(0).is_err());
     }
+
+    #[test]
+    fn pcm_conversion_duration_save_and_short_resampling() {
+        let buf = AudioBuffer {
+            samples: vec![0.0, 1.0, -1.0, 2.0, -2.0, f32::NAN],
+            sample_rate: 24_000,
+        };
+        assert_eq!(
+            buf.to_i16_pcm(),
+            vec![0, i16::MAX, -i16::MAX, i16::MAX, -i16::MAX, 0]
+        );
+        assert!((buf.duration_secs() - (6.0 / 24_000.0)).abs() < 1e-6);
+
+        let zero_rate = AudioBuffer {
+            samples: vec![0.1],
+            sample_rate: 0,
+        };
+        assert_eq!(zero_rate.duration_secs(), 0.0);
+
+        let chunk = AudioChunk {
+            samples: vec![0.25; 240],
+            sample_rate: 24_000,
+            text: "hi".into(),
+            index: 0,
+        };
+        assert!((chunk.duration_secs() - 0.01).abs() < 1e-6);
+        let up = chunk.resample(48_000).unwrap();
+        assert_eq!(up.samples.len(), 480);
+        let down = chunk.resample(16_000).unwrap();
+        assert_eq!(down.samples.len(), 160);
+        assert!(down.samples.iter().all(|s| s.is_finite()));
+    }
+
+    #[cfg(feature = "wav")]
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn save_wav_writes_riff_file() {
+        let buf = AudioBuffer {
+            samples: vec![0.0, 0.25, -0.25],
+            sample_rate: 24_000,
+        };
+        let wav_path =
+            std::env::temp_dir().join(format!("cadenzia_audio_test_{}.wav", std::process::id()));
+        buf.save_wav(&wav_path).unwrap();
+        let raw = std::fs::read(&wav_path).unwrap();
+        assert!(raw.len() > 44 && &raw[..4] == b"RIFF");
+        let _ = std::fs::remove_file(&wav_path);
+    }
+
+    #[test]
+    fn fades_crossfades_and_pauses_behave_accurately() {
+        let mut sig = vec![1.0_f32; 2_000];
+        apply_asymmetric_fade(&mut sig, 24_000, 5.0, 15.0);
+        assert!(sig[0].abs() < 1e-6);
+        assert!(sig[1999].abs() < 1e-6);
+        assert!((sig[1_000] - 1.0).abs() < 1e-6);
+        // Asymmetric tail (15 ms = 360 samples) stays attenuated further from the end than head (5 ms = 120).
+        assert!(sig[200] > 0.99);
+        assert!(sig[1800] < 0.90);
+
+        let mut tiny = vec![0.5_f32];
+        apply_edge_fade(&mut tiny, 24_000, 5.0);
+        assert_eq!(tiny, vec![0.5]);
+
+        let mut dst = vec![1.0_f32; 100];
+        let src = vec![1.0_f32; 100];
+        append_with_crossfade(&mut dst, &src, 20);
+        assert_eq!(dst.len(), 180);
+        // At equal-power midpoint (t ≈ 0.5), sin(pi/4)+cos(pi/4) ≈ sqrt(2) ≈ 1.414
+        assert!(dst[90] > 1.3 && dst[90] < 1.45);
+        append_with_crossfade(&mut dst, &[], 20);
+        assert_eq!(dst.len(), 180);
+
+        let mut pause_dst = Vec::new();
+        append_pause(&mut pause_dst, 24_000, 0.0);
+        assert_eq!(pause_dst, Vec::<f32>::new());
+        append_pause(&mut pause_dst, 24_000, 10.0);
+        assert_eq!(pause_dst.len(), 240);
+        assert!(pause_dst.iter().all(|&s| s == 0.0));
+    }
 }

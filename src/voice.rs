@@ -13,6 +13,9 @@ use crate::g2p::Dialect;
 /// Dimensionality of a single Kokoro speaker style vector.
 pub const STYLE_DIM: usize = 256;
 
+/// Upper bound for a single decompressed `.npy` voice entry inside a `.npz` bundle (128 MiB).
+const MAX_VOICE_ENTRY_BYTES: u64 = 128 * 1024 * 1024;
+
 /// Style embedding table for a single speaker voice.
 ///
 /// Kokoro voices store up to 510 style vectors (one per unpadded phoneme token length),
@@ -101,7 +104,7 @@ impl VoiceStore {
 
         let mut store = Self::new();
         for i in 0..archive.len() {
-            let mut entry = archive
+            let entry = archive
                 .by_index(i)
                 .map_err(|e| CadenziaError::VoiceFormat(format!("zip entry error: {e}")))?;
             let raw_name = entry.name().to_owned();
@@ -111,8 +114,17 @@ impl VoiceStore {
             // Strip any directory prefix if present inside the archive.
             let name = stem.rsplit('/').next().unwrap_or(stem).to_owned();
 
-            let mut buf = Vec::with_capacity(entry.size() as usize);
-            entry.read_to_end(&mut buf)?;
+            let prealloc =
+                usize::try_from(entry.size().min(16 * 1024 * 1024)).unwrap_or(16 * 1024 * 1024);
+            let mut buf = Vec::with_capacity(prealloc);
+            entry
+                .take(MAX_VOICE_ENTRY_BYTES + 1)
+                .read_to_end(&mut buf)?;
+            if buf.len() as u64 > MAX_VOICE_ENTRY_BYTES {
+                return Err(CadenziaError::VoiceFormat(format!(
+                    "voice entry '{name}' exceeds maximum size of {MAX_VOICE_ENTRY_BYTES} bytes"
+                )));
+            }
 
             let voice = parse_npy_voice(&buf, &name)?;
             store.voices.insert(name, voice);
@@ -420,7 +432,7 @@ fn parse_npy_voice(bytes: &[u8], name: &str) -> Result<VoiceData> {
     }
 
     let major = bytes[6];
-    let (header_len, header_start) = match major {
+    let (header_len, header_start): (usize, usize) = match major {
         1 => (u16::from_le_bytes([bytes[8], bytes[9]]) as usize, 10),
         2 | 3 => {
             if bytes.len() < 12 {
@@ -440,7 +452,9 @@ fn parse_npy_voice(bytes: &[u8], name: &str) -> Result<VoiceData> {
         }
     };
 
-    let data_start = header_start + header_len;
+    let data_start = header_start.checked_add(header_len).ok_or_else(|| {
+        CadenziaError::VoiceFormat(format!("overflowing .npy header length for '{name}'"))
+    })?;
     if bytes.len() < data_start {
         return Err(CadenziaError::VoiceFormat(format!(
             "truncated .npy header data for '{name}'"
@@ -477,7 +491,9 @@ fn parse_npy_voice(bytes: &[u8], name: &str) -> Result<VoiceData> {
         }
     };
 
-    let expected_bytes = rows * STYLE_DIM * 4;
+    let expected_bytes = rows.checked_mul(STYLE_DIM * 4).ok_or_else(|| {
+        CadenziaError::VoiceFormat(format!("overflowing .npy payload size for '{name}'"))
+    })?;
     let payload = &bytes[data_start..];
     if payload.len() < expected_bytes {
         return Err(CadenziaError::VoiceFormat(format!(
@@ -601,5 +617,171 @@ mod tests {
 
         let p2 = VoiceParams::new("af_heart").blend("af_bella", 1.5);
         assert!(p2.validate().is_err());
+
+        assert!(VoiceParams::new("  ").validate().is_err());
+        assert!(
+            VoiceParams::new("af_heart")
+                .blend("  ", 0.2)
+                .validate()
+                .is_err()
+        );
+        assert!(
+            VoiceParams::new("af_heart")
+                .pause_scale(-0.1)
+                .validate()
+                .is_err()
+        );
+        assert!(
+            VoiceParams::new("af_heart")
+                .pause_scale(5.5)
+                .validate()
+                .is_err()
+        );
+        assert!(
+            VoiceParams::new("af_heart")
+                .crossfade_ms(-1.0)
+                .validate()
+                .is_err()
+        );
+        assert!(
+            VoiceParams::new("af_heart")
+                .crossfade_ms(120.0)
+                .validate()
+                .is_err()
+        );
+        assert!(
+            VoiceParams::new("af_heart")
+                .target_rms_db(Some(0.0))
+                .validate()
+                .is_err()
+        );
+        assert!(
+            VoiceParams::new("af_heart")
+                .target_rms_db(Some(-80.0))
+                .validate()
+                .is_err()
+        );
+    }
+
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn voice_store_raw_f32_file_round_trip() {
+        let dir = std::env::temp_dir().join(format!("cadenzia_voice_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let raw_path = dir.join("custom.bin");
+        let floats = vec![2.0_f32; 2 * STYLE_DIM];
+        let mut raw_bytes = Vec::with_capacity(floats.len() * 4);
+        for v in floats {
+            raw_bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        std::fs::write(&raw_path, &raw_bytes).unwrap();
+
+        let bad_path = dir.join("bad.bin");
+        std::fs::write(&bad_path, [1_u8, 2, 3]).unwrap();
+        let empty_path = dir.join("empty.bin");
+        std::fs::write(&empty_path, []).unwrap();
+
+        let mut store = VoiceStore::new();
+        assert!(store.insert_raw_f32_file("bad", &bad_path).is_err());
+        assert!(store.insert_raw_f32_file("empty", &empty_path).is_err());
+        store.insert_raw_f32_file("custom", &raw_path).unwrap();
+        assert!(store.contains("custom"));
+        assert!(!store.contains("missing"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn voice_store_blend_normalization_and_presets() {
+        let mut store = VoiceStore::new();
+        store.insert(
+            "custom",
+            VoiceData::new(vec![[2.0_f32; STYLE_DIM]; 2]).unwrap(),
+        );
+        assert!(store.contains("custom"));
+        assert!(!store.contains("missing"));
+
+        let d1 = VoiceData::new(vec![[1.0_f32; STYLE_DIM]; 2]).unwrap();
+        assert_eq!(d1.len(), 2);
+        assert!(!d1.is_empty());
+        assert_eq!(d1.vector_for_token_len(99)[0], 1.0);
+        assert!(VoiceData::new(Vec::new()).is_err());
+        store.insert("primary", d1);
+
+        // blend_sum = 0.8 + 0.8 = 1.6 (> 1.0): normalized by 1 / (1 + 1.6) = 1 / 2.6
+        store.insert(
+            "sec",
+            VoiceData::new(vec![[4.0_f32; STYLE_DIM]; 1]).unwrap(),
+        );
+        let params = VoiceParams::new("primary")
+            .blend("custom", 0.8)
+            .blend("sec", 0.8);
+        let blended = store.resolve_style(&params, 0).unwrap();
+        let expected = 0.8_f32.mul_add(4.0, 0.8_f32.mul_add(2.0, 1.0)) / 2.6;
+        assert!((blended[0] - expected).abs() < 1e-5);
+
+        let warm = VoiceParams::warm_narrator();
+        assert_eq!(warm.voice, "af_heart");
+        assert_eq!(warm.effective_dialect(), Dialect::EnUs);
+        assert_eq!(VoiceParams::crisp_assistant().voice, "af_sky");
+        assert_eq!(VoiceParams::conversational().voice, "af_heart");
+        let brit = VoiceParams::british_narrator();
+        assert_eq!(brit.voice, "bm_george");
+        assert_eq!(brit.effective_dialect(), Dialect::EnGb);
+        assert_eq!(
+            warm.dialect(Dialect::EnGb).effective_dialect(),
+            Dialect::EnGb
+        );
+    }
+
+    #[test]
+    fn parse_npy_rejects_malformed_headers_and_overflows() {
+        assert!(parse_npy_voice(b"BAD!", "x").is_err());
+        assert!(VoiceStore::from_npz_bytes(b"not a zip").is_err());
+
+        // Single 1D [STYLE_DIM] voice parses with len 1.
+        let one_d = make_npy(&[STYLE_DIM], &vec![0.5_f32; STYLE_DIM]);
+        let parsed = parse_npy_voice(&one_d, "one_d").unwrap();
+        assert_eq!(parsed.len(), 1);
+
+        // Truncated v2 header
+        let mut trunc_v2 = b"\x93NUMPY\x02\x00".to_vec();
+        trunc_v2.extend_from_slice(&[1, 0]);
+        assert!(parse_npy_voice(&trunc_v2, "v2").is_err());
+
+        // Overflowing v2 header_len = u32::MAX with usize overflow on addition check
+        let mut huge_hdr = b"\x93NUMPY\x02\x00".to_vec();
+        huge_hdr.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(parse_npy_voice(&huge_hdr, "huge_hdr").is_err());
+
+        // Overflowing shape dimension
+        let mut ovf = b"\x93NUMPY\x01\x00".to_vec();
+        let hdr = format!(
+            "{{'descr': '<f4', 'fortran_order': False, 'shape': ({}, 256), }}\n",
+            usize::MAX
+        );
+        ovf.extend_from_slice(&(hdr.len() as u16).to_le_bytes());
+        ovf.extend_from_slice(hdr.as_bytes());
+        assert!(parse_npy_voice(&ovf, "ovf").is_err());
+
+        // Fortran order & wrong dtype rejected
+        let mut fortran = b"\x93NUMPY\x01\x00".to_vec();
+        let f_hdr = "{'descr': '<f4', 'fortran_order': True, 'shape': (1, 256), }\n";
+        fortran.extend_from_slice(&(f_hdr.len() as u16).to_le_bytes());
+        fortran.extend_from_slice(f_hdr.as_bytes());
+        assert!(parse_npy_voice(&fortran, "fortran").is_err());
+
+        let mut bad_dtype = b"\x93NUMPY\x01\x00".to_vec();
+        let d_hdr = "{'descr': '<f8', 'fortran_order': False, 'shape': (1, 256), }\n";
+        bad_dtype.extend_from_slice(&(d_hdr.len() as u16).to_le_bytes());
+        bad_dtype.extend_from_slice(d_hdr.as_bytes());
+        assert!(parse_npy_voice(&bad_dtype, "dtype").is_err());
+
+        // Truncated payload
+        let mut trunc_pay = make_npy(&[2, STYLE_DIM], &vec![0.0_f32; STYLE_DIM]);
+        assert!(parse_npy_voice(&trunc_pay, "trunc_pay").is_err());
+        trunc_pay.clear();
     }
 }

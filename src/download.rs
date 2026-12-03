@@ -6,8 +6,27 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
+
+static PART_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempFileGuard(Option<PathBuf>);
+
+impl TempFileGuard {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = &self.0 {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
 
 use crate::error::{CadenziaError, Result};
 
@@ -81,7 +100,14 @@ pub fn ensure_asset(dir: &Path, spec: &AssetSpec) -> Result<PathBuf> {
         }
     }
 
-    let part_path = dir.join(format!("{}.part", spec.filename));
+    let attempt = PART_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let part_path = dir.join(format!(
+        "{}.{}.{attempt}.part",
+        spec.filename,
+        std::process::id()
+    ));
+    let mut part_guard = TempFileGuard(Some(part_path.clone()));
+
     let response = ureq::get(spec.url)
         .call()
         .map_err(|e| CadenziaError::Download(format!("GET {} failed: {e}", spec.url)))?;
@@ -106,14 +132,23 @@ pub fn ensure_asset(dir: &Path, spec: &AssetSpec) -> Result<PathBuf> {
 
     let actual = format!("{:x}", hasher.finalize());
     if actual != spec.sha256 {
-        let _ = fs::remove_file(&part_path);
         return Err(CadenziaError::ChecksumMismatch {
             expected: spec.sha256.to_owned(),
             actual,
         });
     }
 
-    fs::rename(&part_path, &dest)?;
+    // Windows `fs::rename` fails if `dest` already exists; remove any stale/corrupt file first.
+    if dest.exists() {
+        let _ = fs::remove_file(&dest);
+    }
+    if let Err(rename_err) = fs::rename(&part_path, &dest) {
+        if dest.exists() && sha256_file(&dest).is_ok_and(|digest| digest == spec.sha256) {
+            return Ok(dest);
+        }
+        return Err(rename_err.into());
+    }
+    part_guard.disarm();
     Ok(dest)
 }
 
@@ -164,6 +199,13 @@ mod tests {
         };
         let resolved = ensure_asset(&dir, &spec).unwrap();
         assert_eq!(resolved, path);
+
+        let other = dir.join("other.bin");
+        fs::write(&other, b"different payload").unwrap();
+        assert_ne!(sha256_file(&other).unwrap(), digest);
+
+        let cache = default_cache_dir().unwrap();
+        assert!(cache.ends_with(Path::new("cadenzia").join("kokoro-v1.0")));
 
         let _ = fs::remove_dir_all(&dir);
     }

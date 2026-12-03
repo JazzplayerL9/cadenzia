@@ -82,39 +82,68 @@ impl MisakiPhonemizer {
     }
 
     fn apply_ipa_overrides(&self, text: &str) -> String {
-        if self.ipa_overrides.is_empty() {
-            return text.to_owned();
-        }
-        let mut out = String::with_capacity(text.len());
-        let mut word = String::new();
+        rewrite_ipa_overrides(text, &self.ipa_overrides)
+    }
+}
 
-        let flush = |word: &mut String, out: &mut String| {
-            if word.is_empty() {
-                return;
-            }
-            let lower = word.to_lowercase();
-            if let Some(ipa) = self.ipa_overrides.get(&lower) {
-                out.push('[');
-                out.push_str(word);
-                out.push_str("](/");
-                out.push_str(ipa.trim_matches('/'));
-                out.push_str("/)");
-            } else {
-                out.push_str(word);
-            }
-            word.clear();
-        };
+fn rewrite_ipa_overrides(text: &str, ipa_overrides: &HashMap<String, String>) -> String {
+    if ipa_overrides.is_empty() {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut word = String::new();
+    let mut i = 0;
 
-        for ch in text.chars() {
-            if ch.is_alphanumeric() || ch == '_' || ch == '\'' {
-                word.push(ch);
-            } else {
-                flush(&mut word, &mut out);
-                out.push(ch);
-            }
+    let flush = |word: &mut String, out: &mut String| {
+        if word.is_empty() {
+            return;
         }
-        flush(&mut word, &mut out);
-        out
+        let lower = word.to_lowercase();
+        if let Some(ipa) = ipa_overrides.get(&lower) {
+            out.push('[');
+            out.push_str(word);
+            out.push_str("](/");
+            out.push_str(ipa.trim_matches('/'));
+            out.push_str("/)");
+        } else {
+            out.push_str(word);
+        }
+        word.clear();
+    };
+
+    while let Some(ch) = text[i..].chars().next() {
+        if ch == '['
+            && let Some(span_len) = find_inline_ipa_span(&text[i..])
+        {
+            flush(&mut word, &mut out);
+            out.push_str(&text[i..i + span_len]);
+            i += span_len;
+            continue;
+        }
+        if ch.is_alphanumeric() || ch == '_' || ch == '\'' {
+            word.push(ch);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(ch);
+        }
+        i += ch.len_utf8();
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
+fn find_inline_ipa_span(slice: &str) -> Option<usize> {
+    let close_bracket = slice[1..].find(']')? + 1;
+    let after_bracket = &slice[close_bracket + 1..];
+    if !after_bracket.starts_with('(') {
+        return None;
+    }
+    let close_paren_rel = after_bracket[1..].find(')')? + 1;
+    let target = &after_bracket[1..close_paren_rel];
+    if target.len() > 1 && target.starts_with('/') && target.ends_with('/') {
+        Some(close_bracket + 1 + close_paren_rel + 1)
+    } else {
+        None
     }
 }
 
@@ -201,5 +230,21 @@ mod tests {
         assert!(!am.contains('❓') && !am.is_empty());
         let pm = g2p.phonemize("3 45 P.M.", Dialect::EnUs).unwrap();
         assert!(!pm.contains('❓') && !pm.is_empty());
+    }
+
+    #[test]
+    fn ipa_overrides_preserve_existing_inline_ipa_directives() {
+        let mut overrides = HashMap::new();
+        overrides.insert("cadenzia".into(), "kədˈɛnziə".into());
+        overrides.insert("z".into(), "zi".into());
+
+        let prepared = rewrite_ipa_overrides(
+            "Cadenzia vs [Cadenzia](/kˈʌstəm z/) and [word](/z/).",
+            &overrides,
+        );
+        assert_eq!(
+            prepared,
+            "[Cadenzia](/kədˈɛnziə/) vs [Cadenzia](/kˈʌstəm z/) and [word](/z/)."
+        );
     }
 }

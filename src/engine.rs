@@ -16,8 +16,8 @@ use crate::backend::KokoroOnnxBackend;
 use crate::error::{CadenziaError, Result};
 use crate::g2p::{MisakiPhonemizer, Phonemizer};
 use crate::text::{
-    DEFAULT_MAX_CHUNK_CHARS, DefaultNormalizer, TextChunk, TextNormalizer, TextStreamBuffer,
-    chunk_text,
+    DEFAULT_MAX_CHUNK_CHARS, DefaultNormalizer, PauseKind, TextChunk, TextNormalizer,
+    TextStreamBuffer, chunk_text,
 };
 use crate::vocab::phonemes_to_tokens;
 use crate::voice::{VoiceParams, VoiceStore};
@@ -194,6 +194,8 @@ impl TtsEngineBuilder {
             } else {
                 (None, None)
             };
+        #[cfg(all(feature = "download", not(feature = "backend-ort")))]
+        let _ = dl_model;
 
         let backend: Arc<dyn AcousticBackend> = match self.model {
             Some(ModelSource::Custom(b)) => b,
@@ -639,9 +641,14 @@ impl TtsEngine {
             return Ok(false);
         }
         let normalized = self.normalizer.normalize(segment);
-        let chunks = chunk_text(&normalized, self.max_chunk_chars);
+        let mut chunks = chunk_text(&normalized, self.max_chunk_chars);
         if chunks.is_empty() {
             return Ok(true);
+        }
+        if let Some(last) = chunks.last_mut()
+            && last.trailing_pause == PauseKind::None
+        {
+            last.trailing_pause = trailing_pause_for_segment(segment);
         }
 
         let mut chunk_iter = chunks.into_iter();
@@ -920,6 +927,15 @@ impl Drop for BackgroundStream {
 pub(crate) enum LiveCommand {
     Text(String),
     Flush,
+}
+
+fn trailing_pause_for_segment(segment: &str) -> PauseKind {
+    let trimmed = segment.trim().trim_end_matches(['"', '\'', ')', '”', '’']);
+    match trimmed.chars().next_back() {
+        Some('.' | '!' | '?' | '…') => PauseKind::Sentence,
+        Some(',' | ';' | ':' | '—' | '–') => PauseKind::Clause,
+        _ => PauseKind::None,
+    }
 }
 
 fn run_live_command_loop(
@@ -1507,5 +1523,72 @@ mod tests {
         assert!(live.push_text("More text").is_err());
         let remaining = live.finish().collect::<Result<Vec<_>>>().unwrap();
         assert!(remaining.is_empty());
+    }
+
+    struct MockPhonemizer;
+
+    impl Phonemizer for MockPhonemizer {
+        fn phonemize(&self, text: &str, _dialect: crate::Dialect) -> Result<String> {
+            let words: Vec<&str> = text.split_whitespace().map(|_| "həlˈO").collect();
+            Ok(words.join(" "))
+        }
+    }
+
+    fn miri_fast_engine() -> Arc<TtsEngine> {
+        let mut store = VoiceStore::new();
+        store.insert(
+            "af_heart",
+            VoiceData::new(vec![[0.5_f32; STYLE_DIM]; 4]).unwrap(),
+        );
+        Arc::new(
+            TtsEngine::builder()
+                .with_backend(Arc::new(MockBackend))
+                .with_voice_store(store)
+                .with_phonemizer(Arc::new(MockPhonemizer))
+                .build()
+                .unwrap(),
+        )
+    }
+
+    #[test]
+    fn miri_friendly_live_and_background_streams() {
+        let engine = miri_fast_engine();
+        let params_with_pause = VoiceParams::new("af_heart").pause_scale(1.0);
+        let params_no_pause = VoiceParams::new("af_heart").pause_scale(0.0);
+
+        let bg: Vec<AudioChunk> = engine
+            .stream_background("One sentence. Two sentences.", params_with_pause.clone(), 2)
+            .unwrap()
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(bg.len(), 2);
+
+        // LiveStream adds sentence pause when segment terminates with `.`, `!`, `?`, or `…`.
+        let live_paused = engine.live_stream(params_with_pause).unwrap();
+        live_paused.push_text("Sentence one. ").unwrap();
+        let paused_chunk = live_paused.finish().next().unwrap().unwrap();
+
+        let live_dry = engine.live_stream(params_no_pause).unwrap();
+        live_dry.push_text("Sentence one. ").unwrap();
+        let dry_chunk = live_dry.finish().next().unwrap().unwrap();
+        let pause_delta = paused_chunk.duration_secs() - dry_chunk.duration_secs();
+        assert!(
+            (0.24..=0.32).contains(&pause_delta),
+            "expected ~0.28s sentence pause in LiveStream, got {pause_delta:.3}s"
+        );
+
+        let (writer, reader) = engine
+            .live_stream(VoiceParams::new("af_heart"))
+            .unwrap()
+            .split();
+        writer.push_text("Streamed ").unwrap();
+        writer.push_text("fragment! ").unwrap();
+        writer.push_text("Tail").unwrap();
+        writer.flush().unwrap();
+        writer.finish();
+        let out: Vec<AudioChunk> = reader.collect::<Result<Vec<_>>>().unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].index, 0);
+        assert_eq!(out[1].index, 1);
     }
 }

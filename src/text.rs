@@ -871,14 +871,22 @@ fn try_match_month_day(slice: &str) -> Option<(usize, String)> {
                 continue;
             }
             let after_day = &after_space[day_len..];
-            // Skip if followed by `:` (time), `.`+digit, `-`+digit, or already ordinalized.
-            let next_byte = after_day.as_bytes().first().copied();
-            if matches!(next_byte, Some(b':' | b'.')) {
+            // Skip if followed by `:` (time) or `.` + digit (decimal like `May 2.5`),
+            // while still expanding dates at sentence end like `Dec 2.`.
+            let after_bytes = after_day.as_bytes();
+            let next_byte = after_bytes.first().copied();
+            let is_decimal =
+                next_byte == Some(b'.') && after_bytes.get(1).is_some_and(u8::is_ascii_digit);
+            if next_byte == Some(b':') || is_decimal {
                 continue;
             }
-            let already_ordinal = ["st", "nd", "rd", "th"]
-                .iter()
-                .any(|suf| after_day.to_ascii_lowercase().starts_with(suf));
+            let already_ordinal = ["st", "nd", "rd", "th"].iter().any(|suf| {
+                after_day.len() >= 2
+                    && after_day[..2].eq_ignore_ascii_case(suf)
+                    && after_bytes
+                        .get(2)
+                        .is_none_or(|b| !b.is_ascii_alphanumeric())
+            });
             if already_ordinal {
                 let consumed = pat.len() + 1 + day_len;
                 return Some((
@@ -1539,9 +1547,11 @@ fn ends_with_abbreviation(prefix: &str) -> bool {
         return true;
     }
 
-    // Initialisms like "U.S." or "A.I." or "A.M." or single-letter initials "J."
+    // Initialisms like "U.S." or "A.I." or "A.M." or single-letter initials "J.",
+    // excluding ellipses like "Wait...".
     let letters_only: String = word.chars().filter(|c| c.is_alphabetic()).collect();
-    !letters_only.is_empty() && (letters_only.len() == 1 || word.matches('.').count() >= 2)
+    !letters_only.is_empty()
+        && (letters_only.len() == 1 || (!word.contains("..") && word.matches('.').count() >= 2))
 }
 
 fn split_long_sentence(
@@ -1944,6 +1954,10 @@ mod tests {
             "Released December 2nd, 2026 and December 2nd, 2026, or December 2nd, 2026."
         );
         assert_eq!(
+            norm.normalize("The release is Dec 2. Version May 2.5 stays."),
+            "The release is December 2nd. Version May 2.5 stays."
+        );
+        assert_eq!(
             norm.normalize("Meetings at 9:00 AM, 3:05pm, 3:45 PM, and 14:30."),
             "Meetings at 9 A.M., 3 oh 5 P.M., 3 45 P.M., and 14 30."
         );
@@ -2047,5 +2061,13 @@ mod tests {
         let emitted = buf.push("how are things going today?");
         assert_eq!(emitted, vec!["Hello [pause:0.5s] world,"]);
         assert_eq!(buf.flush(), Some("how are things going today?".into()));
+
+        // Ellipses should terminate and emit cleanly once followed by whitespace.
+        let mut ellipsis = TextStreamBuffer::new();
+        assert_eq!(ellipsis.push("Wait... "), vec!["Wait..."]);
+        assert!(ellipsis.is_empty());
+        ellipsis.push("Keep going");
+        ellipsis.clear();
+        assert!(ellipsis.is_empty());
     }
 }

@@ -1,5 +1,7 @@
 /target
 /models
+/mutants.out
+mutants.out/
 *.onnx
 *.bin
 *.wav

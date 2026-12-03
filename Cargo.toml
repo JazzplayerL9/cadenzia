@@ -11,7 +11,7 @@ documentation = "https://docs.rs/cadenzia"
 readme = "README.md"
 keywords = ["tts", "speech", "audio", "kokoro", "onnx"]
 categories = ["multimedia::audio", "science"]
-exclude = ["/models", "/.github", "*.onnx", "*.bin", "*.wav"]
+exclude = ["/models", "/.github", "/mutants.out", "*.onnx", "*.bin", "*.wav"]
 
 [package.metadata.docs.rs]
 all-features = true
