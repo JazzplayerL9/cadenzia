@@ -258,6 +258,42 @@ impl VoiceParams {
         }
     }
 
+    /// Preset: warm, natural-paced US narrator (`af_heart` + `af_bella` blend).
+    #[must_use]
+    pub fn warm_narrator() -> Self {
+        Self::new("af_heart")
+            .blend("af_bella", 0.30)
+            .speed(0.98)
+            .pause_scale(1.05)
+    }
+
+    /// Preset: bright, articulate US assistant (`af_sky` + `af_nova` blend).
+    #[must_use]
+    pub fn crisp_assistant() -> Self {
+        Self::new("af_sky")
+            .blend("af_nova", 0.25)
+            .speed(1.03)
+            .pause_scale(0.95)
+    }
+
+    /// Preset: relaxed conversational US voice (`af_heart` + `af_sarah` blend).
+    #[must_use]
+    pub fn conversational() -> Self {
+        Self::new("af_heart")
+            .blend("af_sarah", 0.25)
+            .speed(1.02)
+            .pause_scale(1.0)
+    }
+
+    /// Preset: calm British English narrator (`bm_george` + `bm_daniel` blend).
+    #[must_use]
+    pub fn british_narrator() -> Self {
+        Self::new("bm_george")
+            .blend("bm_daniel", 0.25)
+            .speed(0.98)
+            .pause_scale(1.08)
+    }
+
     /// Blends an additional speaker voice into the primary voice.
     ///
     /// When the sum of blend weights is `<= 1.0`, the primary voice receives

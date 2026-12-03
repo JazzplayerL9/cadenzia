@@ -16,14 +16,15 @@ use cadenzia::{TtsEngine, VoiceParams};
 struct CliArgs {
     model_path: PathBuf,
     voices_path: PathBuf,
-    voice: String,
+    auto_download: bool,
+    preset: Option<String>,
+    voice: Option<String>,
     blends: Vec<(String, f32)>,
-    speed: f32,
-    pause_scale: f32,
+    speed: Option<f32>,
+    pause_scale: Option<f32>,
     sample_rate: Option<u32>,
     play: bool,
-    out_path: PathBuf,
-    out_explicit: bool,
+    out_path: Option<PathBuf>,
     threads: Option<usize>,
     list_voices: bool,
     text: String,
@@ -37,6 +38,8 @@ fn print_usage() {
 Options:
   --model <PATH>         Path to Kokoro ONNX model (default: models/kokoro-v1.0.int8.onnx)
   --voices <PATH>        Path to voices .npz bundle (default: models/voices-v1.0.bin)
+  --auto-download        Download & verify Apache-2.0 Kokoro assets to cache (requires `download` feature)
+  --preset <NAME>        Voice preset: warm | crisp | conversational | british
   --voice <ID>           Primary voice ID (default: af_heart)
   --blend <ID:WEIGHT>    Blend secondary voice (repeatable, e.g. af_bella:0.3)
   --speed <FLOAT>        Speaking speed multiplier 0.25..=3.0 (default: 1.0)
@@ -60,14 +63,15 @@ fn parse_args() -> CliArgs {
     let mut cfg = CliArgs {
         model_path: PathBuf::from("models/kokoro-v1.0.int8.onnx"),
         voices_path: PathBuf::from("models/voices-v1.0.bin"),
-        voice: String::from("af_heart"),
+        auto_download: false,
+        preset: None,
+        voice: None,
         blends: Vec::new(),
-        speed: 1.0,
-        pause_scale: 1.0,
+        speed: None,
+        pause_scale: None,
         sample_rate: None,
         play: false,
-        out_path: PathBuf::from("out.wav"),
-        out_explicit: false,
+        out_path: None,
         threads: None,
         list_voices: false,
         text: String::new(),
@@ -76,77 +80,7 @@ fn parse_args() -> CliArgs {
     let mut i = 0;
 
     while i < args.len() {
-        let arg = &args[i];
-        let next_val = |idx: &mut usize, flag: &str| -> String {
-            *idx += 1;
-            if *idx >= args.len() {
-                eprintln!("Missing value for {flag}");
-                process::exit(2);
-            }
-            args[*idx].clone()
-        };
-
-        match arg.as_str() {
-            "-h" | "--help" => {
-                print_usage();
-                process::exit(0);
-            }
-            "--list-voices" => cfg.list_voices = true,
-            "--play" => cfg.play = true,
-            "--model" => cfg.model_path = PathBuf::from(next_val(&mut i, "--model")),
-            "--voices" => cfg.voices_path = PathBuf::from(next_val(&mut i, "--voices")),
-            "--voice" => cfg.voice = next_val(&mut i, "--voice"),
-            "--out" => {
-                cfg.out_path = PathBuf::from(next_val(&mut i, "--out"));
-                cfg.out_explicit = true;
-            }
-            "--blend" => {
-                let raw = next_val(&mut i, "--blend");
-                let Some((id, w_str)) = raw.split_once(':') else {
-                    eprintln!("Invalid --blend '{raw}', expected VOICE:WEIGHT");
-                    process::exit(2);
-                };
-                let w: f32 = w_str.parse().unwrap_or_else(|_| {
-                    eprintln!("Invalid blend weight '{w_str}'");
-                    process::exit(2);
-                });
-                cfg.blends.push((id.to_owned(), w));
-            }
-            "--speed" => {
-                let raw = next_val(&mut i, "--speed");
-                cfg.speed = raw.parse().unwrap_or_else(|_| {
-                    eprintln!("Invalid --speed '{raw}'");
-                    process::exit(2);
-                });
-            }
-            "--pause-scale" => {
-                let raw = next_val(&mut i, "--pause-scale");
-                cfg.pause_scale = raw.parse().unwrap_or_else(|_| {
-                    eprintln!("Invalid --pause-scale '{raw}'");
-                    process::exit(2);
-                });
-            }
-            "--sample-rate" => {
-                let raw = next_val(&mut i, "--sample-rate");
-                cfg.sample_rate = Some(raw.parse().unwrap_or_else(|_| {
-                    eprintln!("Invalid --sample-rate '{raw}'");
-                    process::exit(2);
-                }));
-            }
-            "--threads" => {
-                let raw = next_val(&mut i, "--threads");
-                cfg.threads = Some(raw.parse().unwrap_or_else(|_| {
-                    eprintln!("Invalid --threads '{raw}'");
-                    process::exit(2);
-                }));
-            }
-            other if other.starts_with('-') => {
-                eprintln!("Unknown option: {other}");
-                print_usage();
-                process::exit(2);
-            }
-            _ => text_parts.push(arg.clone()),
-        }
+        apply_arg(&args, &mut i, &mut cfg, &mut text_parts);
         i += 1;
     }
 
@@ -154,20 +88,124 @@ fn parse_args() -> CliArgs {
     cfg
 }
 
-fn main() {
-    let cfg = parse_args();
+fn apply_arg(args: &[String], i: &mut usize, cfg: &mut CliArgs, text_parts: &mut Vec<String>) {
+    let next_val = |idx: &mut usize, flag: &str| -> String {
+        *idx += 1;
+        if *idx >= args.len() {
+            eprintln!("Missing value for {flag}");
+            process::exit(2);
+        }
+        args[*idx].clone()
+    };
 
-    let mut builder = TtsEngine::builder()
-        .model_path(&cfg.model_path)
-        .voices_path(&cfg.voices_path);
+    match args[*i].as_str() {
+        "-h" | "--help" => {
+            print_usage();
+            process::exit(0);
+        }
+        "--list-voices" => cfg.list_voices = true,
+        "--auto-download" => cfg.auto_download = true,
+        "--play" => cfg.play = true,
+        "--preset" => cfg.preset = Some(next_val(i, "--preset")),
+        "--model" => cfg.model_path = PathBuf::from(next_val(i, "--model")),
+        "--voices" => cfg.voices_path = PathBuf::from(next_val(i, "--voices")),
+        "--voice" => cfg.voice = Some(next_val(i, "--voice")),
+        "--out" => cfg.out_path = Some(PathBuf::from(next_val(i, "--out"))),
+        "--blend" => {
+            let raw = next_val(i, "--blend");
+            let Some((id, w_str)) = raw.split_once(':') else {
+                eprintln!("Invalid --blend '{raw}', expected VOICE:WEIGHT");
+                process::exit(2);
+            };
+            let w: f32 = parse_num(w_str, "--blend weight");
+            cfg.blends.push((id.to_owned(), w));
+        }
+        "--speed" => cfg.speed = Some(parse_num(&next_val(i, "--speed"), "--speed")),
+        "--pause-scale" => {
+            cfg.pause_scale = Some(parse_num(&next_val(i, "--pause-scale"), "--pause-scale"));
+        }
+        "--sample-rate" => {
+            cfg.sample_rate = Some(parse_num(&next_val(i, "--sample-rate"), "--sample-rate"));
+        }
+        "--threads" => cfg.threads = Some(parse_num(&next_val(i, "--threads"), "--threads")),
+        other if other.starts_with('-') => {
+            eprintln!("Unknown option: {other}");
+            print_usage();
+            process::exit(2);
+        }
+        _ => text_parts.push(args[*i].clone()),
+    }
+}
+
+fn parse_num<T: std::str::FromStr>(raw: &str, label: &str) -> T {
+    raw.parse().unwrap_or_else(|_| {
+        eprintln!("Invalid {label} '{raw}'");
+        process::exit(2);
+    })
+}
+
+fn build_engine(cfg: &CliArgs) -> TtsEngine {
+    let mut builder = TtsEngine::builder();
+    if cfg.auto_download {
+        builder = enable_auto_download(builder);
+    } else {
+        builder = builder
+            .model_path(&cfg.model_path)
+            .voices_path(&cfg.voices_path);
+    }
     if let Some(t) = cfg.threads {
         builder = builder.threads(t);
     }
-
-    let engine = builder.build().unwrap_or_else(|e| {
+    builder.build().unwrap_or_else(|e| {
         eprintln!("Failed to initialize TTS engine: {e}");
         process::exit(1);
-    });
+    })
+}
+
+#[cfg(feature = "download")]
+const fn enable_auto_download(builder: cadenzia::TtsEngineBuilder) -> cadenzia::TtsEngineBuilder {
+    builder.auto_download()
+}
+
+#[cfg(not(feature = "download"))]
+fn enable_auto_download(_builder: cadenzia::TtsEngineBuilder) -> cadenzia::TtsEngineBuilder {
+    eprintln!(
+        "Auto-download requires the 'download' Cargo feature. Rebuild with:\n  cargo run --release --features download --example speak -- --auto-download ..."
+    );
+    process::exit(2);
+}
+
+fn build_params(cfg: &CliArgs) -> VoiceParams {
+    let mut params = match cfg.preset.as_deref() {
+        Some("warm") => VoiceParams::warm_narrator(),
+        Some("crisp") => VoiceParams::crisp_assistant(),
+        Some("conversational") => VoiceParams::conversational(),
+        Some("british") => VoiceParams::british_narrator(),
+        Some(other) => {
+            eprintln!("Unknown preset '{other}' (expected: warm, crisp, conversational, british)");
+            process::exit(2);
+        }
+        None => VoiceParams::default(),
+    };
+    if let Some(v) = &cfg.voice {
+        params.voice.clone_from(v);
+        params.blends.clear();
+    }
+    for (id, w) in &cfg.blends {
+        params = params.blend(id, *w);
+    }
+    if let Some(s) = cfg.speed {
+        params = params.speed(s);
+    }
+    if let Some(p) = cfg.pause_scale {
+        params = params.pause_scale(p);
+    }
+    params
+}
+
+fn main() {
+    let cfg = parse_args();
+    let engine = build_engine(&cfg);
 
     if cfg.list_voices {
         for name in engine.voices() {
@@ -182,12 +220,7 @@ fn main() {
         process::exit(2);
     }
 
-    let mut params = VoiceParams::new(cfg.voice)
-        .speed(cfg.speed)
-        .pause_scale(cfg.pause_scale);
-    for (id, w) in cfg.blends {
-        params = params.blend(id, w);
-    }
+    let params = build_params(&cfg);
 
     if cfg.play {
         run_playback(
@@ -195,11 +228,12 @@ fn main() {
             &cfg.text,
             &params,
             cfg.sample_rate,
-            cfg.out_explicit.then_some(&cfg.out_path),
+            cfg.out_path.as_ref(),
         );
         return;
     }
 
+    let out_path = cfg.out_path.unwrap_or_else(|| PathBuf::from("out.wav"));
     let started = Instant::now();
     let mut audio = engine.synthesize(&cfg.text, &params).unwrap_or_else(|e| {
         eprintln!("Synthesis failed: {e}");
@@ -213,8 +247,8 @@ fn main() {
     }
     let elapsed = started.elapsed();
 
-    audio.save_wav(&cfg.out_path).unwrap_or_else(|e| {
-        eprintln!("Failed to save WAV '{}': {e}", cfg.out_path.display());
+    audio.save_wav(&out_path).unwrap_or_else(|e| {
+        eprintln!("Failed to save WAV '{}': {e}", out_path.display());
         process::exit(1);
     });
 
@@ -227,7 +261,7 @@ fn main() {
 
     println!(
         "Wrote {} ({:.2}s @ {} Hz) in {:.3}s (RTF {:.3}x)",
-        cfg.out_path.display(),
+        out_path.display(),
         duration,
         audio.sample_rate,
         elapsed.as_secs_f32(),

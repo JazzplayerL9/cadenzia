@@ -155,6 +155,15 @@ const QA_CASES: &[QaCase] = &[
         use_stream: true,
         text: "Streaming begins playing the very first clause immediately. Meanwhile, subsequent sentences synthesize smoothly in the background without audible gaps.",
     },
+    QaCase {
+        slug: "13_tech_hard_g",
+        label: "Tech & Hard-G",
+        voice: "af_heart",
+        blend: Some(("af_bella", 0.3)),
+        speed: 0.98,
+        use_stream: false,
+        text: "GitHub, GitLab, gitfoo, logger, debugger, guild, guest, ONNX, Wasm, Nginx, Tokio, and Serde.",
+    },
 ];
 
 fn print_usage() {

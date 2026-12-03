@@ -342,7 +342,7 @@ impl TtsEngine {
             produced_audio = true;
 
             if params.trim_silence {
-                raw = trim_silence(&raw, sample_rate, 0.003, 15.0);
+                raw = trim_silence(&raw, sample_rate, 0.003, 22.0);
                 if raw.is_empty() {
                     continue;
                 }
@@ -494,7 +494,7 @@ impl Iterator for SynthesisStream<'_> {
             }
 
             if self.params.trim_silence {
-                samples = trim_silence(&samples, sample_rate, 0.003, 15.0);
+                samples = trim_silence(&samples, sample_rate, 0.003, 22.0);
                 if samples.is_empty() {
                     continue;
                 }

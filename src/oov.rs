@@ -5,6 +5,61 @@ use misaki_rs::fallback::{Fallback, FallbackError};
 use crate::g2p::Dialect;
 use crate::vocab::char_to_token;
 
+/// Sorted modern & developer OOV lexicon using Kokoro-compatible IPA.
+const TECH_LEXICON: &[(&str, &str)] = &[
+    ("alsa", "ˈælsə"),
+    ("clippy", "klˈɪpi"),
+    ("cuda", "kˈudə"),
+    ("ffmpeg", "ɛfɛfɛmpˈɛɡ"),
+    ("gitea", "ɡˈɪti"),
+    ("github", "ɡˈɪthʌb"),
+    ("gitignore", "ɡˈɪtɪɡnɔɹ"),
+    ("gitlab", "ɡˈɪtlæb"),
+    ("gitops", "ɡˈɪtɑps"),
+    ("graphql", "ɡɹˈæfkjuɛl"),
+    ("grpc", "ʤiɑɹpisˈi"),
+    ("json", "ʤˈAsən"),
+    ("kubectl", "kjˈubkəntɹOl"),
+    ("kubernetes", "kubəɹnˈɛtiz"),
+    ("localhost", "lˈOkəl hOst"),
+    ("macos", "mˈækOɛs"),
+    ("nginx", "ˈɛnʤɪnɛks"),
+    ("nixos", "nˈɪksOɛs"),
+    ("nvme", "ɛnviɛmˈi"),
+    ("oauth", "ˈOɔθ"),
+    ("onnx", "ˈɑnɪks"),
+    ("pipewire", "pˈIpwIəɹ"),
+    ("postgre", "pˈOstɡɹɛs"),
+    ("postgres", "pˈOstɡɹɛs"),
+    ("postgresql", "pˈOstɡɹɛs ɛskjuˈɛl"),
+    ("protobuf", "pɹˈOtObʌf"),
+    ("readme", "ɹˈidmi"),
+    ("regex", "ɹˈɛʤɛks"),
+    ("rocm", "ɹˈɑkəm"),
+    ("rustacean", "ɹʌstˈAʃən"),
+    ("rustfmt", "ɹˈʌstfɔɹmæt"),
+    ("serde", "sˈɜɹdi"),
+    ("simd", "sˈɪmdi"),
+    ("sqlite", "ɛskjuɛlˈIt"),
+    ("stderr", "stˈændəɹd ɛɹəɹ"),
+    ("stdin", "stˈændəɹd ɪn"),
+    ("stdout", "stˈændəɹd Wt"),
+    ("tokio", "tˈOkiO"),
+    ("toml", "tˈɑməl"),
+    ("wasm", "wˈɑzəm"),
+    ("wayland", "wˈAlənd"),
+    ("webassembly", "wˈɛbəsɛmbli"),
+    ("wifi", "wˈIfI"),
+    ("yaml", "jˈæməl"),
+];
+
+fn lookup_tech_lexicon(word_lower: &str) -> Option<&'static str> {
+    TECH_LEXICON
+        .binary_search_by_key(&word_lower, |&(k, _)| k)
+        .ok()
+        .map(|idx| TECH_LEXICON[idx].1)
+}
+
 /// Pure-Rust rule-based English OOV phonemizer implementing [`misaki_rs::Fallback`].
 ///
 /// Handles unknown proper nouns, technical jargon, camelCase identifiers,
@@ -77,15 +132,21 @@ impl EnglishOovFallback {
             return None;
         }
 
-        let mut ipa = if alnum.bytes().all(|b| b.is_ascii_digit()) {
-            spell_digits(&alnum)
-        } else if alnum.bytes().any(|b| b.is_ascii_digit()) {
-            self.phonemize_alnum_mix(&alnum)
-        } else if is_consonant_acronym(&alnum) {
-            spell_acronym(&alnum)
-        } else {
-            self.phonemize_alpha(&alnum)
-        };
+        let lower = alnum.to_ascii_lowercase();
+        let mut ipa = lookup_tech_lexicon(&lower).map_or_else(
+            || {
+                if alnum.bytes().all(|b| b.is_ascii_digit()) {
+                    spell_digits(&alnum)
+                } else if alnum.bytes().any(|b| b.is_ascii_digit()) {
+                    self.phonemize_alnum_mix(&alnum)
+                } else if is_consonant_acronym(&alnum) {
+                    spell_acronym(&alnum)
+                } else {
+                    self.phonemize_alpha(&alnum)
+                }
+            },
+            ToOwned::to_owned,
+        );
 
         if ipa.is_empty() {
             return None;
@@ -359,6 +420,16 @@ impl EnglishOovFallback {
             }
             return 2;
         }
+        if rem.starts_with("gg") {
+            segs.push(Segment::cons("ɡ"));
+            return 2;
+        }
+        if (rem.starts_with("gue") || rem.starts_with("gui") || rem.starts_with("guy"))
+            && !(i > 0 && chars[i - 1] == 'n')
+        {
+            segs.push(Segment::cons("ɡ"));
+            return 2;
+        }
         for &(pat, ipa, is_vowel) in FIXED_CLUSTERS {
             if rem.starts_with(pat) {
                 segs.push(if is_vowel {
@@ -620,7 +691,7 @@ fn push_single_consonant(chars: &[char], i: usize, segs: &mut Vec<Segment>) {
         'd' => "d",
         'f' => "f",
         'g' => {
-            if soft {
+            if soft && !is_hard_g_exception(chars, i) {
                 "ʤ"
             } else {
                 "ɡ"
@@ -726,6 +797,15 @@ fn split_compounds(input: &str) -> Vec<String> {
     let mut out = Vec::new();
     for part in input.split(['-', '_', '/']) {
         if part.is_empty() {
+            continue;
+        }
+        let stem_lower = part
+            .strip_suffix("'s")
+            .or_else(|| part.strip_suffix("’s"))
+            .unwrap_or(part)
+            .to_ascii_lowercase();
+        if lookup_tech_lexicon(&stem_lower).is_some() {
+            out.push(part.to_owned());
             continue;
         }
         let chars: Vec<char> = part.chars().collect();
@@ -868,9 +948,60 @@ const fn is_ascii_vowel(c: char) -> bool {
     matches!(c, 'a' | 'e' | 'i' | 'o' | 'u')
 }
 
+fn is_hard_g_exception(chars: &[char], i: usize) -> bool {
+    const HARD_G_STEMS: &[&str] = &[
+        "git", "get", "giv", "gif", "gir", "gear", "geek", "gig", "giz", "gild", "gill", "gilt",
+        "gim", "gidd", "gird", "gey", "geck",
+    ];
+    let tail: String = chars[i..].iter().collect();
+    if HARD_G_STEMS.iter().any(|stem| tail.starts_with(stem)) {
+        return true;
+    }
+    // `-nger` / `-rger` / `-ger` at end of stem (e.g., singer, target, tiger, anger, eager)
+    i > 0 && matches!(chars[i - 1], 'n' | 'r') && (tail == "ger" || tail == "gers")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tech_lexicon_is_sorted_and_uses_only_valid_vocab() {
+        for pair in TECH_LEXICON.windows(2) {
+            assert!(
+                pair[0].0 < pair[1].0,
+                "TECH_LEXICON out of order: {:?} >= {:?}",
+                pair[0].0,
+                pair[1].0
+            );
+        }
+        for &(word, ipa) in TECH_LEXICON {
+            assert!(!ipa.is_empty(), "empty IPA in TECH_LEXICON for {word}");
+            assert!(
+                ipa.chars().all(|c| char_to_token(c).is_some()),
+                "invalid Kokoro token in TECH_LEXICON '{ipa}' for '{word}'"
+            );
+        }
+    }
+
+    #[test]
+    fn hard_g_and_tech_words_pronounce_naturally() {
+        let fb = EnglishOovFallback::new(Dialect::EnUs);
+
+        assert_eq!(fb.phonemize("github").unwrap(), "ɡˈɪthʌb");
+        assert_eq!(fb.phonemize("GitHub").unwrap(), "ɡˈɪthʌb");
+        assert!(fb.phonemize("gitfoo").unwrap().starts_with('ɡ'));
+        assert!(fb.phonemize("logger").unwrap().contains('ɡ'));
+        assert!(!fb.phonemize("logger").unwrap().contains('ʤ'));
+        assert!(fb.phonemize("debugger").unwrap().contains('ɡ'));
+        assert!(!fb.phonemize("debugger").unwrap().contains('ʤ'));
+        assert!(fb.phonemize("guild").unwrap().starts_with('ɡ'));
+        assert!(fb.phonemize("guest").unwrap().starts_with('ɡ'));
+        assert_eq!(fb.phonemize("ONNX").unwrap(), "ˈɑnɪks");
+        assert_eq!(fb.phonemize("Nginx").unwrap(), "ˈɛnʤɪnɛks");
+        assert_eq!(fb.phonemize("Tokio").unwrap(), "tˈOkiO");
+        assert_eq!(fb.phonemize("Serde").unwrap(), "sˈɜɹdi");
+    }
 
     #[test]
     fn phonemizes_cadenzia_and_oov_words_using_only_valid_vocab() {

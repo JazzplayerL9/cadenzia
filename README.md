@@ -65,6 +65,8 @@ fn main() -> cadenzia::Result<()> {
 | `target_rms_db` | `Some(-18.0)` | RMS loudness normalization + soft limiter (`None` disables) |
 | `dialect` | Auto | Inferred from voice prefix (`b*` -> `EnGb`, else `EnUs`), or overridden |
 
+Curated presets are also available on `VoiceParams`: `VoiceParams::warm_narrator()`, `crisp_assistant()`, `conversational()`, and `british_narrator()` (usable in the CLI via `--preset warm`).
+
 ## Real-World Text Normalization & Inline Pauses
 
 `DefaultNormalizer` prepares messy real-world input automatically in pure Rust before phonemization:
@@ -104,7 +106,7 @@ cargo run --release --features playback --example speak -- \
 cargo run --release --example qa_suite -- --out-dir models/qa
 ```
 
-Or enable the `download` feature in your app and call `TtsEngine::builder().auto_download().build()` to fetch and SHA-256-verify the Apache-2.0 assets into your platform cache directory automatically.
+Or enable the `download` feature in your app and call `TtsEngine::builder().auto_download().build()` (or pass `--auto-download` to `speak`) to fetch and SHA-256-verify the Apache-2.0 assets into your platform cache directory automatically.
 
 ## Swapping in Custom-Trained Weights Later
 

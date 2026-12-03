@@ -215,7 +215,7 @@ pub fn resample_mono(samples: &[f32], src_rate: u32, dst_rate: u32) -> Result<Ve
 }
 
 /// Trims leading and trailing near-silence while keeping a small padded margin
-/// and applying a 5 ms cosine fade at both edges to prevent clicks.
+/// and applying a gentle asymmetric cosine fade (`6 ms` in, `14 ms` out) to prevent clicks.
 #[must_use]
 pub fn trim_silence(samples: &[f32], sample_rate: u32, threshold: f32, pad_ms: f32) -> Vec<f32> {
     if samples.is_empty() {
@@ -234,24 +234,37 @@ pub fn trim_silence(samples: &[f32], sample_rate: u32, threshold: f32, pad_ms: f
     let end = (last_idx + 1 + pad_samples).min(samples.len());
 
     let mut trimmed = samples[start..end].to_vec();
-    apply_edge_fade(&mut trimmed, sample_rate, 5.0);
+    apply_asymmetric_fade(&mut trimmed, sample_rate, 6.0, 14.0);
     trimmed
 }
 
 /// Applies a short raised-cosine fade-in and fade-out to avoid boundary clicks.
 pub fn apply_edge_fade(samples: &mut [f32], sample_rate: u32, fade_ms: f32) {
-    let fade_len = ((sample_rate as f32 * fade_ms) / 1000.0).round() as usize;
-    let fade_len = fade_len.min(samples.len() / 2);
-    if fade_len == 0 {
+    apply_asymmetric_fade(samples, sample_rate, fade_ms, fade_ms);
+}
+
+/// Applies independent raised-cosine fade-in and fade-out durations to avoid boundary clicks.
+pub fn apply_asymmetric_fade(
+    samples: &mut [f32],
+    sample_rate: u32,
+    fade_in_ms: f32,
+    fade_out_ms: f32,
+) {
+    if samples.len() < 2 || sample_rate == 0 {
         return;
     }
+    let half = samples.len() / 2;
+    let fade_in_len = (((sample_rate as f32 * fade_in_ms) / 1000.0).round() as usize).min(half);
+    let fade_out_len = (((sample_rate as f32 * fade_out_ms) / 1000.0).round() as usize).min(half);
 
-    for i in 0..fade_len {
-        let t = i as f32 / fade_len as f32;
-        let gain = 0.5 * (1.0 - (PI * t).cos());
-        samples[i] *= gain;
+    for (i, s) in samples.iter_mut().take(fade_in_len).enumerate() {
+        let t = i as f32 / fade_in_len as f32;
+        *s *= 0.5 * (1.0 - (PI * t).cos());
+    }
+    for i in 0..fade_out_len {
+        let t = i as f32 / fade_out_len as f32;
         let tail_idx = samples.len() - 1 - i;
-        samples[tail_idx] *= gain;
+        samples[tail_idx] *= 0.5 * (1.0 - (PI * t).cos());
     }
 }
 
