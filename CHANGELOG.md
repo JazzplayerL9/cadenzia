@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-18
+
+### Added
+- **Zero-boilerplate "cozy" entry points:** `TtsEngine::load()` (auto-discovers local models and downloads if `download` is enabled), `TtsEngine::say(&text)` (synthesizes to `AudioBuffer` with `default_voice()`), `TtsEngine::speak(&text)` (`playback` feature, speaks through default OS speakers), and `TtsEngine::default_voice()`.
+- **Pure-`std` local asset discovery (`assets` module):** `discover_assets`, `discover_assets_in`, `platform_cache_dir`, `DiscoveredAssets`, and `TtsEngineBuilder::auto_discover()` check `CADENZIA_MODEL_PATH`/`CADENZIA_VOICES_PATH`, `CADENZIA_MODEL_DIR`, `./models/`, `CADENZIA_CACHE_DIR`, and the platform cache directory even when `download` is disabled.
+- **Enterprise-friendly downloads, retries & progress (`download` feature):** `DownloadOptions` (including `retries`, `timeout`, `offline`, `mirror_url`, `model_url`, `voices_url`, `on_progress`), `DownloadProgress`, `ensure_default_assets_with`, `ensure_asset_with`, `build_http_agent`, and `TtsEngineBuilder::auto_download_with`. Uses `rustls-platform-verifier` (MIT/Apache-2.0) to trust OS/corporate root CAs, honors `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY`, and supports mirror/URL overrides (`CADENZIA_MIRROR_URL`, `CADENZIA_MODEL_URL`, `CADENZIA_VOICES_URL`, `CADENZIA_CACHE_DIR`).
+- **Standalone installer binary (`cli` feature):** `cadenzia-fetch` CLI (`--dir`, `--mirror`, `--model-url`, `--voices-url`, `--verify-only` / `--offline`, `--print-dir`) so downstream projects can pre-fetch and SHA-256-verify models without a custom `xtask`.
+- **Leaner & flexible `ort` integration:** Dropped unused default `ort` features (`ndarray`, `tracing`), switched `ort` to caret requirement `2.0.0-rc.15`, split `ort-download-binaries` (default) from opt-in `ort-load-dynamic`, and added `TtsEngineBuilder::ort_dylib_path` + `KokoroOnnxBackend::init_dynamic_runtime`.
+- **Updated examples:** `speak` and `live_stream` now default to `auto_discover()` and log download progress when `--auto-download` is enabled.
+
 ## [0.1.0] - 2026-12-02
 
 ### Added

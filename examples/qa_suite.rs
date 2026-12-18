@@ -18,8 +18,8 @@ use cadenzia::{
 };
 
 struct CliArgs {
-    model_path: PathBuf,
-    voices_path: PathBuf,
+    model_path: Option<PathBuf>,
+    voices_path: Option<PathBuf>,
     out_dir: Option<PathBuf>,
     threads: Option<usize>,
 }
@@ -171,8 +171,8 @@ fn print_usage() {
         "Usage: qa_suite [OPTIONS]
 
 Options:
-  --model <PATH>    Path to Kokoro ONNX model (default: models/kokoro-v1.0.int8.onnx)
-  --voices <PATH>   Path to voices .npz bundle (default: models/voices-v1.0.bin)
+  --model <PATH>    Path to Kokoro ONNX model (default: auto-discovered)
+  --voices <PATH>   Path to voices .npz bundle (default: auto-discovered)
   --out-dir <DIR>   Optional directory to save WAV outputs for listening review
   --threads <N>     ONNX Runtime intra-op CPU thread count
   -h, --help        Show this help message"
@@ -182,8 +182,8 @@ Options:
 fn parse_args() -> CliArgs {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut cfg = CliArgs {
-        model_path: PathBuf::from("models/kokoro-v1.0.int8.onnx"),
-        voices_path: PathBuf::from("models/voices-v1.0.bin"),
+        model_path: None,
+        voices_path: None,
         out_dir: None,
         threads: None,
     };
@@ -204,8 +204,8 @@ fn parse_args() -> CliArgs {
                 print_usage();
                 process::exit(0);
             }
-            "--model" => cfg.model_path = PathBuf::from(next_val(&mut i, "--model")),
-            "--voices" => cfg.voices_path = PathBuf::from(next_val(&mut i, "--voices")),
+            "--model" => cfg.model_path = Some(PathBuf::from(next_val(&mut i, "--model"))),
+            "--voices" => cfg.voices_path = Some(PathBuf::from(next_val(&mut i, "--voices"))),
             "--out-dir" => cfg.out_dir = Some(PathBuf::from(next_val(&mut i, "--out-dir"))),
             "--threads" => {
                 let raw = next_val(&mut i, "--threads");
@@ -401,9 +401,13 @@ fn main() {
         process::exit(1);
     }
 
-    let mut builder = TtsEngine::builder()
-        .model_path(&cfg.model_path)
-        .voices_path(&cfg.voices_path);
+    let mut builder = TtsEngine::builder().auto_discover();
+    if let Some(model_path) = &cfg.model_path {
+        builder = builder.model_path(model_path);
+    }
+    if let Some(voices_path) = &cfg.voices_path {
+        builder = builder.voices_path(voices_path);
+    }
     if let Some(t) = cfg.threads {
         builder = builder.threads(t);
     }

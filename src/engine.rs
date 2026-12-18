@@ -51,8 +51,13 @@ enum VoicesSource {
 pub struct TtsEngineBuilder {
     model: Option<ModelSource>,
     voices: Option<VoicesSource>,
+    auto_discover: bool,
     #[cfg(feature = "download")]
     auto_download: bool,
+    #[cfg(feature = "download")]
+    download_options: Option<crate::download::DownloadOptions>,
+    #[cfg(feature = "ort-load-dynamic")]
+    ort_dylib_path: Option<PathBuf>,
     threads: Option<usize>,
     normalizer: Option<Arc<dyn TextNormalizer>>,
     phonemizer: Option<Arc<dyn Phonemizer>>,
@@ -66,6 +71,7 @@ impl fmt::Debug for TtsEngineBuilder {
         f.debug_struct("TtsEngineBuilder")
             .field("has_model", &self.model.is_some())
             .field("has_voices", &self.voices.is_some())
+            .field("auto_discover", &self.auto_discover)
             .field("threads", &self.threads)
             .field("max_chunk_chars", &self.max_chunk_chars)
             .finish_non_exhaustive()
@@ -79,8 +85,13 @@ impl TtsEngineBuilder {
         Self {
             model: None,
             voices: None,
+            auto_discover: false,
             #[cfg(feature = "download")]
             auto_download: false,
+            #[cfg(feature = "download")]
+            download_options: None,
+            #[cfg(feature = "ort-load-dynamic")]
+            ort_dylib_path: None,
             threads: None,
             normalizer: None,
             phonemizer: None,
@@ -127,6 +138,16 @@ impl TtsEngineBuilder {
         self
     }
 
+    /// Enables automatic local discovery of model and voices files via
+    /// [`crate::discover_assets`] (`CADENZIA_MODEL_PATH`/`CADENZIA_VOICES_PATH`,
+    /// `CADENZIA_MODEL_DIR`, `./models/`, `CADENZIA_CACHE_DIR`, and the platform cache dir)
+    /// when explicit paths/stores were not supplied.
+    #[must_use]
+    pub const fn auto_discover(mut self) -> Self {
+        self.auto_discover = true;
+        self
+    }
+
     /// Downloads and caches verified Apache-2.0 Kokoro v1.0 assets if model/voices
     /// paths were not explicitly provided.
     #[cfg(feature = "download")]
@@ -136,10 +157,31 @@ impl TtsEngineBuilder {
         self
     }
 
+    /// Downloads and caches verified Apache-2.0 Kokoro v1.0 assets with custom
+    /// [`DownloadOptions`](crate::DownloadOptions) (mirrors, offline mode, progress callback,
+    /// or custom cache directory) if model/voices paths were not explicitly provided.
+    #[cfg(feature = "download")]
+    #[must_use]
+    pub fn auto_download_with(mut self, options: crate::download::DownloadOptions) -> Self {
+        self.auto_download = true;
+        self.download_options = Some(options);
+        self
+    }
+
     /// Sets the ONNX Runtime intra-op CPU thread count.
     #[must_use]
     pub const fn threads(mut self, threads: usize) -> Self {
         self.threads = Some(threads);
+        self
+    }
+
+    /// Specifies an explicit path to a system/bundled `onnxruntime` shared library
+    /// (`libonnxruntime.so`, `onnxruntime.dll`, or `libonnxruntime.dylib`) when using
+    /// the `ort-load-dynamic` feature.
+    #[cfg(feature = "ort-load-dynamic")]
+    #[must_use]
+    pub fn ort_dylib_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.ort_dylib_path = Some(path.into());
         self
     }
 
@@ -190,45 +232,76 @@ impl TtsEngineBuilder {
         self
     }
 
+    fn resolve_discovered_assets(&mut self) {
+        if self.auto_discover
+            && (self.model.is_none() || self.voices.is_none())
+            && let Some(discovered) = crate::assets::discover_assets()
+        {
+            #[cfg(feature = "backend-ort")]
+            if self.model.is_none() {
+                self.model = Some(ModelSource::Path(discovered.model_path));
+            }
+            #[cfg(not(feature = "backend-ort"))]
+            let _ = discovered.model_path;
+
+            if self.voices.is_none() {
+                self.voices = Some(VoicesSource::Path(discovered.voices_path));
+            }
+        }
+    }
+
+    #[cfg(feature = "download")]
+    fn resolve_downloaded_assets(&mut self) -> Result<()> {
+        if self.auto_download && (self.model.is_none() || self.voices.is_none()) {
+            let options = self.download_options.take().unwrap_or_default();
+            let (dl_model, dl_voices) = crate::download::ensure_default_assets_with(&options)?;
+            #[cfg(feature = "backend-ort")]
+            if self.model.is_none() {
+                self.model = Some(ModelSource::Path(dl_model));
+            }
+            #[cfg(not(feature = "backend-ort"))]
+            let _ = dl_model;
+
+            if self.voices.is_none() {
+                self.voices = Some(VoicesSource::Path(dl_voices));
+            }
+        }
+        Ok(())
+    }
+
     /// Builds the [`TtsEngine`].
     ///
     /// # Errors
     ///
     /// Returns [`CadenziaError::ModelLoad`], [`CadenziaError::VoiceFormat`],
     /// or download/I/O errors if required assets cannot be loaded or verified.
-    pub fn build(self) -> Result<TtsEngine> {
+    pub fn build(mut self) -> Result<TtsEngine> {
+        self.resolve_discovered_assets();
         #[cfg(feature = "download")]
-        let (dl_model, dl_voices) =
-            if self.auto_download && (self.model.is_none() || self.voices.is_none()) {
-                let (m, v) = crate::download::ensure_default_assets()?;
-                (Some(m), Some(v))
-            } else {
-                (None, None)
-            };
-        #[cfg(all(feature = "download", not(feature = "backend-ort")))]
-        let _ = dl_model;
+        self.resolve_downloaded_assets()?;
+
+        #[cfg(feature = "ort-load-dynamic")]
+        let dylib_path = self.ort_dylib_path.as_deref();
+        #[cfg(all(feature = "backend-ort", not(feature = "ort-load-dynamic")))]
+        let dylib_path: Option<&std::path::Path> = None;
 
         let backend: Arc<dyn AcousticBackend> = match self.model {
             Some(ModelSource::Custom(b)) => b,
             #[cfg(feature = "backend-ort")]
-            Some(ModelSource::Path(p)) => Arc::new(KokoroOnnxBackend::from_file(p, self.threads)?),
+            Some(ModelSource::Path(p)) => Arc::new(KokoroOnnxBackend::from_file_with_dylib(
+                p,
+                self.threads,
+                dylib_path,
+            )?),
             #[cfg(feature = "backend-ort")]
-            Some(ModelSource::Bytes(b)) => {
-                Arc::new(KokoroOnnxBackend::from_memory(&b, self.threads)?)
-            }
+            Some(ModelSource::Bytes(b)) => Arc::new(KokoroOnnxBackend::from_memory_with_dylib(
+                &b,
+                self.threads,
+                dylib_path,
+            )?),
             None => {
-                #[cfg(all(feature = "download", feature = "backend-ort"))]
-                if let Some(path) = dl_model {
-                    Arc::new(KokoroOnnxBackend::from_file(path, self.threads)?)
-                } else {
-                    return Err(CadenziaError::ModelLoad(
-                        "no model configured; call model_path(), model_bytes(), with_backend(), or auto_download()".into(),
-                    ));
-                }
-                #[cfg(not(all(feature = "download", feature = "backend-ort")))]
                 return Err(CadenziaError::ModelLoad(
-                    "no model configured; call model_path(), model_bytes(), or with_backend()"
-                        .into(),
+                    "no model configured; call model_path(), model_bytes(), with_backend(), auto_discover(), or auto_download()".into(),
                 ));
             }
         };
@@ -238,18 +311,8 @@ impl TtsEngineBuilder {
             Some(VoicesSource::Path(p)) => VoiceStore::from_npz_file(p)?,
             Some(VoicesSource::Bytes(b)) => VoiceStore::from_npz_bytes(&b)?,
             None => {
-                #[cfg(feature = "download")]
-                if let Some(path) = dl_voices {
-                    VoiceStore::from_npz_file(path)?
-                } else {
-                    return Err(CadenziaError::VoiceFormat(
-                        "no voices configured; call voices_path(), voices_bytes(), with_voice_store(), or auto_download()".into(),
-                    ));
-                }
-                #[cfg(not(feature = "download"))]
                 return Err(CadenziaError::VoiceFormat(
-                    "no voices configured; call voices_path(), voices_bytes(), or with_voice_store()"
-                        .into(),
+                    "no voices configured; call voices_path(), voices_bytes(), with_voice_store(), auto_discover(), or auto_download()".into(),
                 ));
             }
         };
@@ -316,10 +379,64 @@ impl TtsEngine {
         TtsEngineBuilder::new()
     }
 
+    /// Loads a [`TtsEngine`] with zero boilerplate using automatic local model discovery
+    /// (and automatic model download if the `download` feature is enabled).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::ModelLoad`], [`CadenziaError::VoiceFormat`], or download/I/O
+    /// errors if Kokoro assets cannot be found or loaded.
+    #[cfg(feature = "backend-ort")]
+    pub fn load() -> Result<Self> {
+        let builder = Self::builder().auto_discover();
+        #[cfg(feature = "download")]
+        let builder = builder.auto_download();
+        builder.build()
+    }
+
     /// Returns the sorted list of available speaker voice identifiers.
     #[must_use]
     pub fn voices(&self) -> Vec<&str> {
         self.voices.voice_names()
+    }
+
+    /// Returns a sensible default speaker voice identifier (`"af_heart"` if present,
+    /// otherwise the first loaded voice alphabetically).
+    #[must_use]
+    pub fn default_voice(&self) -> Option<&str> {
+        if self.voices.contains("af_heart") {
+            Some("af_heart")
+        } else {
+            self.voices.voice_names().into_iter().next()
+        }
+    }
+
+    /// Synthesizes `text` into a complete [`AudioBuffer`] using [`Self::default_voice`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::VoiceNotFound`] if no voices are loaded, or any synthesis
+    /// error from [`Self::synthesize`].
+    pub fn say(&self, text: &str) -> Result<AudioBuffer> {
+        let voice = self
+            .default_voice()
+            .ok_or_else(|| CadenziaError::VoiceNotFound("no voices loaded".into()))?;
+        self.synthesize(text, &VoiceParams::new(voice))
+    }
+
+    /// Synthesizes `text` and speaks it directly through the default OS speakers using
+    /// [`Self::default_voice`], blocking until playback finishes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::VoiceNotFound`] if no voices are loaded, [`CadenziaError::Audio`]
+    /// if no default audio output device is available, or any synthesis error.
+    #[cfg(feature = "playback")]
+    pub fn speak(&self, text: &str) -> Result<()> {
+        let voice = self
+            .default_voice()
+            .ok_or_else(|| CadenziaError::VoiceNotFound("no voices loaded".into()))?;
+        self.speak_blocking(text, &VoiceParams::new(voice))
     }
 
     /// Returns the audio sample rate in Hz produced by the active backend.
@@ -1601,5 +1718,44 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].index, 0);
         assert_eq!(out[1].index, 1);
+    }
+
+    #[test]
+    fn default_voice_prefers_af_heart_or_first_sorted_voice() {
+        let engine = miri_fast_engine();
+        assert_eq!(engine.default_voice(), Some("af_heart"));
+
+        let mut custom_store = VoiceStore::new();
+        custom_store.insert("zm_zeta", VoiceData::new(vec![[0.1; STYLE_DIM]]).unwrap());
+        custom_store.insert("am_alpha", VoiceData::new(vec![[0.2; STYLE_DIM]]).unwrap());
+        let custom_engine = TtsEngine::builder()
+            .with_backend(Arc::new(MockBackend))
+            .with_voice_store(custom_store)
+            .with_phonemizer(Arc::new(MockPhonemizer))
+            .build()
+            .unwrap();
+        assert_eq!(custom_engine.default_voice(), Some("am_alpha"));
+    }
+
+    #[test]
+    fn auto_discover_populates_builder_flag() {
+        let builder = TtsEngine::builder().auto_discover();
+        assert!(builder.auto_discover);
+    }
+
+    #[test]
+    fn say_synthesizes_with_default_voice_or_errors_when_empty() {
+        let engine = miri_fast_engine();
+        let audio = engine.say("Hello world.").unwrap();
+        assert!(audio.duration_secs() > 0.0);
+
+        let empty_engine = TtsEngine::builder()
+            .with_backend(Arc::new(MockBackend))
+            .with_voice_store(VoiceStore::new())
+            .with_phonemizer(Arc::new(MockPhonemizer))
+            .build()
+            .unwrap();
+        let err = empty_engine.say("Hello").unwrap_err();
+        assert!(matches!(err, CadenziaError::VoiceNotFound(_)));
     }
 }

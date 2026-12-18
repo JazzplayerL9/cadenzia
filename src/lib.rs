@@ -12,6 +12,29 @@
 //!
 //! # Quickstart
 //!
+//! Drop-in default setup (`TtsEngine::load()` auto-discovers local models and, with `download`,
+//! fetches verified weights on first run):
+//!
+//! ```no_run
+//! use cadenzia::TtsEngine;
+//!
+//! fn main() -> cadenzia::Result<()> {
+//!     #[cfg(feature = "backend-ort")]
+//!     {
+//!         let engine = TtsEngine::load()?;
+//!
+//!         #[cfg(feature = "playback")]
+//!         engine.speak("Hello from Cadenzia! It costs $0.00 locally.")?;
+//!
+//!         #[cfg(feature = "wav")]
+//!         engine.say("Hello from Cadenzia! It costs $0.00 locally.")?.save_wav("out.wav")?;
+//!     }
+//!     Ok(())
+//! }
+//! ```
+//!
+//! Or customize paths, voice blending, speed, and pauses explicitly:
+//!
 //! ```no_run
 //! use cadenzia::{TtsEngine, VoiceParams};
 //!
@@ -156,9 +179,17 @@
 //! | Feature | Default | Enables |
 //! | :--- | :--- | :--- |
 //! | `backend-ort` | Yes | `KokoroOnnxBackend` ONNX Runtime inference (`ort`) |
+//! | `ort-download-binaries` | Yes | Automatically downloads prebuilt ONNX Runtime binaries via `ort` |
+//! | `ort-load-dynamic` | No | Loads a system/bundled `onnxruntime` shared library dynamically at runtime |
 //! | `wav` | Yes | `AudioBuffer::save_wav` and `AudioBuffer::to_wav_bytes` (`hound`) |
-//! | `download` | No | `TtsEngineBuilder::auto_download` with SHA-256 verification (`ureq` + `sha2`) |
+//! | `download` | No | `TtsEngineBuilder::auto_download`, `DownloadOptions`, OS root CAs (`ureq` + `sha2`) |
 //! | `playback` | No | OS speaker playback via `AudioPlayer`, `PlaybackHandle`, and `LivePlayback` (`rodio`) |
+//! | `cli` | No | Enables `download` and builds the `cadenzia-fetch` asset installer binary |
+//!
+//! Zero-friction discovery: call [`TtsEngineBuilder::auto_discover`] (optionally chained with
+//! `TtsEngineBuilder::auto_download` or `TtsEngineBuilder::auto_download_with`) to check
+//! `CADENZIA_MODEL_PATH`/`CADENZIA_VOICES_PATH`, `CADENZIA_MODEL_DIR`, `./models/`,
+//! `CADENZIA_CACHE_DIR`, and the platform cache directory automatically.
 //!
 //! - **Cross-platform playback (`playback`):** Windows uses native WASAPI and macOS uses `CoreAudio`
 //!   with zero extra system dependencies; Linux uses ALSA / `PulseAudio` / `PipeWire` (requires
@@ -168,6 +199,7 @@
 //!   are **MIT-licensed** with zero `espeak-ng` / GPL dependencies; Kokoro v1.0 ONNX weights are
 //!   Apache-2.0 and loaded at runtime.
 
+pub mod assets;
 pub mod audio;
 pub mod backend;
 #[cfg(feature = "download")]
@@ -182,10 +214,16 @@ pub mod text;
 pub mod vocab;
 pub mod voice;
 
+pub use assets::{
+    DEFAULT_MODEL_FILENAME, DEFAULT_VOICES_FILENAME, DiscoveredAssets, ENV_CACHE_DIR,
+    ENV_MODEL_DIR, ENV_MODEL_PATH, ENV_VOICES_PATH, discover_assets, platform_cache_dir,
+};
 pub use audio::{AudioBuffer, AudioChunk};
 pub use backend::AcousticBackend;
 #[cfg(feature = "backend-ort")]
 pub use backend::KokoroOnnxBackend;
+#[cfg(feature = "download")]
+pub use download::{DownloadOptions, DownloadProgress};
 pub use engine::{
     BackgroundStream, LiveStream, LiveStreamReader, LiveStreamWriter, OwnedSynthesisStream,
     StreamCancelHandle, SynthesisStream, TtsEngine, TtsEngineBuilder,

@@ -23,7 +23,7 @@ pub const KOKORO_SAMPLE_RATE: u32 = 24_000;
 
 static SHARED_ORT_ENV: Mutex<Option<Environment>> = Mutex::new(None);
 
-fn shared_environment() -> Result<Environment> {
+fn shared_environment(dylib_path: Option<&Path>) -> Result<Environment> {
     let mut guard = SHARED_ORT_ENV
         .lock()
         .map_err(|e| CadenziaError::ModelLoad(format!("ORT environment mutex poisoned: {e}")))?;
@@ -32,7 +32,26 @@ fn shared_environment() -> Result<Environment> {
         drop(guard);
         return Ok(cloned);
     }
-    let env = ort::init()
+
+    #[cfg(feature = "ort-load-dynamic")]
+    let builder = if let Some(path) = dylib_path {
+        ort::init_from(path).map_err(|e| {
+            CadenziaError::ModelLoad(format!(
+                "failed to load ONNX Runtime dylib '{}': {e}",
+                path.display()
+            ))
+        })?
+    } else {
+        ort::init()
+    };
+
+    #[cfg(not(feature = "ort-load-dynamic"))]
+    let builder = {
+        let _ = dylib_path;
+        ort::init()
+    };
+
+    let env = builder
         .with_name("cadenzia")
         .with_telemetry(false)
         .build()
@@ -69,6 +88,19 @@ impl fmt::Debug for KokoroOnnxBackend {
 }
 
 impl KokoroOnnxBackend {
+    /// Initializes the global ONNX Runtime environment from a specific `onnxruntime`
+    /// shared library path before loading models (requires the `ort-load-dynamic` feature).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CadenziaError::ModelLoad`] if loading the shared library or initializing
+    /// ONNX Runtime fails.
+    #[cfg(feature = "ort-load-dynamic")]
+    pub fn init_dynamic_runtime(dylib_path: impl AsRef<Path>) -> Result<()> {
+        let _env = shared_environment(Some(dylib_path.as_ref()))?;
+        Ok(())
+    }
+
     /// Loads a Kokoro ONNX model from disk.
     ///
     /// # Errors
@@ -76,7 +108,15 @@ impl KokoroOnnxBackend {
     /// Returns [`CadenziaError::ModelLoad`] if ONNX Runtime fails to initialize,
     /// the model cannot be loaded, or its graph inputs/outputs are incompatible.
     pub fn from_file(path: impl AsRef<Path>, threads: Option<usize>) -> Result<Self> {
-        let env = shared_environment()?;
+        Self::from_file_with_dylib(path, threads, None)
+    }
+
+    pub(crate) fn from_file_with_dylib(
+        path: impl AsRef<Path>,
+        threads: Option<usize>,
+        dylib_path: Option<&Path>,
+    ) -> Result<Self> {
+        let env = shared_environment(dylib_path)?;
         let mut builder = Session::builder(&env)
             .map_err(|e| CadenziaError::ModelLoad(format!("session builder failed: {e}")))?
             .with_optimization_level(GraphOptimizationLevel::Level3)
@@ -102,7 +142,15 @@ impl KokoroOnnxBackend {
     /// Returns [`CadenziaError::ModelLoad`] if ONNX Runtime fails to initialize,
     /// the model bytes are invalid, or its graph inputs/outputs are incompatible.
     pub fn from_memory(bytes: &[u8], threads: Option<usize>) -> Result<Self> {
-        let env = shared_environment()?;
+        Self::from_memory_with_dylib(bytes, threads, None)
+    }
+
+    pub(crate) fn from_memory_with_dylib(
+        bytes: &[u8],
+        threads: Option<usize>,
+        dylib_path: Option<&Path>,
+    ) -> Result<Self> {
+        let env = shared_environment(dylib_path)?;
         let mut builder = Session::builder(&env)
             .map_err(|e| CadenziaError::ModelLoad(format!("session builder failed: {e}")))?
             .with_optimization_level(GraphOptimizationLevel::Level3)

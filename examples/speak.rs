@@ -14,8 +14,8 @@ use std::time::Instant;
 use cadenzia::{TtsEngine, VoiceParams};
 
 struct CliArgs {
-    model_path: PathBuf,
-    voices_path: PathBuf,
+    model_path: Option<PathBuf>,
+    voices_path: Option<PathBuf>,
     auto_download: bool,
     preset: Option<String>,
     voice: Option<String>,
@@ -36,8 +36,8 @@ fn print_usage() {
        speak --model <PATH> --voices <PATH> --list-voices
 
 Options:
-  --model <PATH>         Path to Kokoro ONNX model (default: models/kokoro-v1.0.int8.onnx)
-  --voices <PATH>        Path to voices .npz bundle (default: models/voices-v1.0.bin)
+  --model <PATH>         Path to Kokoro ONNX model (default: auto-discovered)
+  --voices <PATH>        Path to voices .npz bundle (default: auto-discovered)
   --auto-download        Download & verify Apache-2.0 Kokoro assets to cache (requires `download` feature)
   --preset <NAME>        Voice preset: warm | crisp | conversational | british
   --voice <ID>           Primary voice ID (default: af_heart)
@@ -61,8 +61,8 @@ fn parse_args() -> CliArgs {
     }
 
     let mut cfg = CliArgs {
-        model_path: PathBuf::from("models/kokoro-v1.0.int8.onnx"),
-        voices_path: PathBuf::from("models/voices-v1.0.bin"),
+        model_path: None,
+        voices_path: None,
         auto_download: false,
         preset: None,
         voice: None,
@@ -107,8 +107,8 @@ fn apply_arg(args: &[String], i: &mut usize, cfg: &mut CliArgs, text_parts: &mut
         "--auto-download" => cfg.auto_download = true,
         "--play" => cfg.play = true,
         "--preset" => cfg.preset = Some(next_val(i, "--preset")),
-        "--model" => cfg.model_path = PathBuf::from(next_val(i, "--model")),
-        "--voices" => cfg.voices_path = PathBuf::from(next_val(i, "--voices")),
+        "--model" => cfg.model_path = Some(PathBuf::from(next_val(i, "--model"))),
+        "--voices" => cfg.voices_path = Some(PathBuf::from(next_val(i, "--voices"))),
         "--voice" => cfg.voice = Some(next_val(i, "--voice")),
         "--out" => cfg.out_path = Some(PathBuf::from(next_val(i, "--out"))),
         "--blend" => {
@@ -145,13 +145,15 @@ fn parse_num<T: std::str::FromStr>(raw: &str, label: &str) -> T {
 }
 
 fn build_engine(cfg: &CliArgs) -> TtsEngine {
-    let mut builder = TtsEngine::builder();
+    let mut builder = TtsEngine::builder().auto_discover();
+    if let Some(model_path) = &cfg.model_path {
+        builder = builder.model_path(model_path);
+    }
+    if let Some(voices_path) = &cfg.voices_path {
+        builder = builder.voices_path(voices_path);
+    }
     if cfg.auto_download {
         builder = enable_auto_download(builder);
-    } else {
-        builder = builder
-            .model_path(&cfg.model_path)
-            .voices_path(&cfg.voices_path);
     }
     if let Some(t) = cfg.threads {
         builder = builder.threads(t);
@@ -163,8 +165,27 @@ fn build_engine(cfg: &CliArgs) -> TtsEngine {
 }
 
 #[cfg(feature = "download")]
-const fn enable_auto_download(builder: cadenzia::TtsEngineBuilder) -> cadenzia::TtsEngineBuilder {
-    builder.auto_download()
+fn enable_auto_download(builder: cadenzia::TtsEngineBuilder) -> cadenzia::TtsEngineBuilder {
+    let last_pct = std::sync::Mutex::new(None::<(&'static str, u64)>);
+    let options = cadenzia::DownloadOptions::new().on_progress(move |ev| {
+        if ev.cached {
+            eprintln!("[cached]   {} (SHA-256 verified)", ev.asset);
+        } else if let Some(total) = ev.total_bytes {
+            let pct = ev.downloaded_bytes.saturating_mul(100) / total.max(1);
+            let Ok(mut guard) = last_pct.lock() else {
+                return;
+            };
+            let should_log = match *guard {
+                Some((asset, prev)) if asset == ev.asset => pct >= prev + 10 || pct == 100,
+                _ => true,
+            };
+            if should_log {
+                *guard = Some((ev.asset, pct));
+                eprintln!("[download] {} {pct}%", ev.asset);
+            }
+        }
+    });
+    builder.auto_download_with(options)
 }
 
 #[cfg(not(feature = "download"))]

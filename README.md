@@ -23,10 +23,24 @@ Add `cadenzia` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-cadenzia = "0.1"
+cadenzia = "0.2"
 ```
 
-Synthesize speech in a few lines:
+Drop-in 3-line Quickstart (`TtsEngine::load()` auto-discovers local models—or downloads them when `features = ["download"]` is enabled):
+
+```rust
+use cadenzia::TtsEngine;
+
+fn main() -> cadenzia::Result<()> {
+    let engine = TtsEngine::load()?;
+    engine.say("Hello from Cadenzia! Local Rust speech for $0.00.")?.save_wav("hello.wav")?;
+    // Or with `features = ["playback"]`:
+    // engine.speak("Hello from Cadenzia!")?;
+    Ok(())
+}
+```
+
+Or configure paths, voice blending, speed, and streaming explicitly:
 
 ```rust
 use cadenzia::{TtsEngine, VoiceParams};
@@ -82,9 +96,58 @@ Curated presets are also available on `VoiceParams`: `VoiceParams::warm_narrator
 - **URLs & emails:** Converts `https://github.com/JazzplayerL9/cadenzia` and `hello@cadenzia.dev` into natural spoken form.
 - **Inline pauses:** Insert `[pause:400ms]` or `[pause:0.5s]` anywhere in text for explicit breathing room (independent of `pause_scale`).
 
-## Running the CLI Example
+## Model Provisioning & Running the CLI Examples
 
-Download the Apache-2.0 Kokoro v1.0 int8 model (~88 MB) and voices bundle (~27 MB) into `models/` (gitignored):
+### Option 1: Zero-Boilerplate Fetcher (`cadenzia-fetch`) or `auto_download`
+
+Install the standalone fetcher (no custom `xtask` needed) to download and SHA-256-verify the Apache-2.0 Kokoro v1.0 model (~88 MB) and voices bundle (~27 MB):
+
+```bash
+cargo install cadenzia --features cli
+cadenzia-fetch                                      # populates OS cache (auto-discovered by TtsEngine::load())
+cadenzia-fetch --dir ./models                       # or save into ./models/
+cadenzia-fetch --mirror https://mirror.corp/cadenzia --verify-only  # corporate mirror / offline check
+```
+
+Or enable `features = ["download"]` in your app (uses OS root CAs via `rustls-platform-verifier`, honors `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY`, and supports `CADENZIA_MIRROR_URL`, `CADENZIA_MODEL_URL`, `CADENZIA_VOICES_URL`, and `CADENZIA_CACHE_DIR`):
+
+```rust
+use std::time::Duration;
+use cadenzia::{DownloadOptions, TtsEngine};
+
+fn init_with_options() -> cadenzia::Result<TtsEngine> {
+    let options = DownloadOptions::new()
+        .mirror_url("https://mirror.corp/cadenzia")
+        .retries(3)
+        .timeout(Duration::from_secs(120))
+        .offline(false)
+        .on_progress(|p| {
+            if !p.cached {
+                eprintln!("{}: {} / {:?} bytes", p.asset, p.downloaded_bytes, p.total_bytes);
+            }
+        });
+
+    TtsEngine::builder()
+        .auto_discover()
+        .auto_download_with(options)
+        .build()
+}
+```
+
+For environments using a system or bundled `onnxruntime` shared library instead of `ort`'s build-time binary download, set `default-features = false, features = ["backend-ort", "ort-load-dynamic", "wav"]`:
+
+```rust
+use cadenzia::TtsEngine;
+
+fn init_dynamic_ort() -> cadenzia::Result<TtsEngine> {
+    TtsEngine::builder()
+        .ort_dylib_path("/opt/onnxruntime/lib/libonnxruntime.so")
+        .auto_discover()
+        .build()
+}
+```
+
+### Option 2: Manual Download (`curl`)
 
 ```bash
 mkdir -p models
@@ -92,7 +155,9 @@ curl -fL https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-fil
 curl -fL https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin -o models/voices-v1.0.bin
 ```
 
-Then run the `speak` example (save a WAV, resample to 48 kHz, or stream directly to your speakers with `--features playback -- --play`):
+### Running the Examples
+
+All examples auto-discover local models (`CADENZIA_MODEL_PATH`, `CADENZIA_MODEL_DIR`, `./models/`, or the OS cache), or pass `--auto-download` with `--features download`:
 
 ```bash
 cargo run --release --example speak -- \
@@ -113,8 +178,6 @@ cargo run --release --features playback --example live_stream -- --demo
 # Run the 13-case voice realism, G2P, and RTF QA benchmark (optionally saving WAVs):
 cargo run --release --example qa_suite -- --out-dir models/qa
 ```
-
-Or enable the `download` feature in your app and call `TtsEngine::builder().auto_download().build()` (or pass `--auto-download` to `speak` or `live_stream`) to fetch and SHA-256-verify the Apache-2.0 assets into your platform cache directory automatically.
 
 ## Real-Time Streaming & Barge-In Playback
 
@@ -173,9 +236,12 @@ When you train your own voice or acoustic model in PyTorch and export it to ONNX
 ## Cargo Features
 
 - `backend-ort` *(default)*: Enables `KokoroOnnxBackend` via `ort`.
+- `ort-download-binaries` *(default)*: Downloads prebuilt ONNX Runtime binaries during build via `ort`.
+- `ort-load-dynamic`: Opt-in alternative (disable default features and enable `backend-ort,ort-load-dynamic`) to load a system/bundled `onnxruntime` shared library dynamically at runtime.
 - `wav` *(default)*: Enables `AudioBuffer::save_wav` and `to_wav_bytes` via `hound`.
-- `download`: Enables `TtsEngineBuilder::auto_download` with SHA-256 verification via `ureq` + `sha2`.
+- `download`: Enables `TtsEngineBuilder::auto_download`, `auto_download_with`, `DownloadOptions`, OS root CAs, and SHA-256 verification via `ureq` + `sha2`.
 - `playback`: Enables `AudioPlayer`, `TtsEngine::speak_blocking`, and `TtsEngine::speak_to` via `rodio` (requires ALSA dev headers on Linux).
+- `cli`: Enables `download` and builds the `cadenzia-fetch` model installer binary.
 
 ## Licensing
 

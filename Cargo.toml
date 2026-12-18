@@ -1,6 +1,6 @@
 [package]
 name = "cadenzia"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -17,22 +17,30 @@ exclude = ["/models", "/.github", "/mutants.out", "*.onnx", "*.bin", "*.wav"]
 all-features = true
 
 [features]
-default = ["backend-ort", "wav"]
+default = ["backend-ort", "ort-download-binaries", "wav"]
 backend-ort = ["dep:ort"]
+ort-download-binaries = ["backend-ort", "ort/download-binaries", "ort/copy-dylibs", "ort/tls-native"]
+ort-load-dynamic = ["backend-ort", "ort/load-dynamic"]
 wav = ["dep:hound"]
 download = ["dep:ureq", "dep:sha2", "dep:dirs"]
 playback = ["dep:rodio"]
+cli = ["download"]
 
 [dependencies]
 thiserror = "2"
 misaki-rs = { version = "0.11", default-features = false }
 zip = { version = "2", default-features = false, features = ["deflate"] }
-ort = { version = "=2.0.0-rc.15", optional = true }
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "api-31"], optional = true }
 hound = { version = "3.5", optional = true }
-ureq = { version = "3", optional = true }
+ureq = { version = "3", features = ["platform-verifier"], optional = true }
 sha2 = { version = "0.10", optional = true }
 dirs = { version = "6", optional = true }
 rodio = { version = "0.23", default-features = false, features = ["playback"], optional = true }
+
+[[bin]]
+name = "cadenzia-fetch"
+path = "src/bin/cadenzia_fetch.rs"
+required-features = ["cli"]
 
 [[example]]
 name = "speak"
