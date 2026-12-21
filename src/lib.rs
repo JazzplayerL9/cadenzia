@@ -181,6 +181,7 @@
 //! | `backend-ort` | Yes | `KokoroOnnxBackend` ONNX Runtime inference (`ort`) |
 //! | `ort-download-binaries` | Yes | Automatically downloads prebuilt ONNX Runtime binaries via `ort` |
 //! | `ort-load-dynamic` | No | Loads a system/bundled `onnxruntime` shared library dynamically at runtime |
+//! | `ort-copy-dylibs` | No | Copies locally provided `onnxruntime` shared libraries beside build output (offline builds) |
 //! | `wav` | Yes | `AudioBuffer::save_wav` and `AudioBuffer::to_wav_bytes` (`hound`) |
 //! | `download` | No | `TtsEngineBuilder::auto_download`, `DownloadOptions`, OS root CAs (`ureq` + `sha2`) |
 //! | `playback` | No | OS speaker playback via `AudioPlayer`, `PlaybackHandle`, and `LivePlayback` (`rodio`) |

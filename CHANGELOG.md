@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-21
+
+### Added
+- **`ort-copy-dylibs` feature:** Copies locally provided ONNX Runtime shared libraries beside the build output without downloading binaries (for offline builds shipping their own runtime).
+
+### Fixed
+- **UTF-8 panic on dates followed by multi-byte characters:** `DefaultNormalizer` now checks ordinal suffixes as raw bytes (`after_bytes.get(..2)`) instead of slicing `str` at byte 2, fixing a panic on inputs like `"Dec 31..."`, `"Jun 1–5"`, `"May 3→"`, or emoji/accented characters after a named-month date.
+- **`LiveStream` worker thread & `Arc<TtsEngine>` leak on reader drop:** `run_live_command_loop` now polls `cmd_rx.recv_timeout(50ms)` instead of blocking indefinitely in `recv()`, so dropping `LiveStreamReader` while `LiveStreamWriter` remains alive promptly stops the worker thread and releases its `Arc<TtsEngine>`.
+- **Poisoned `KokoroOnnxBackend` session mutex recovery:** Recovers the mutex guard with `PoisonError::into_inner` so a panic during `session.run` does not permanently fail subsequent synthesis calls.
+
 ## [0.2.0] - 2026-12-18
 
 ### Added

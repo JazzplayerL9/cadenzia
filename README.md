@@ -238,6 +238,7 @@ When you train your own voice or acoustic model in PyTorch and export it to ONNX
 - `backend-ort` *(default)*: Enables `KokoroOnnxBackend` via `ort`.
 - `ort-download-binaries` *(default)*: Downloads prebuilt ONNX Runtime binaries during build via `ort`.
 - `ort-load-dynamic`: Opt-in alternative (disable default features and enable `backend-ort,ort-load-dynamic`) to load a system/bundled `onnxruntime` shared library dynamically at runtime.
+- `ort-copy-dylibs`: Copies locally provided ONNX Runtime shared libraries beside the build output without downloading them (for offline builds shipping their own runtime).
 - `wav` *(default)*: Enables `AudioBuffer::save_wav` and `to_wav_bytes` via `hound`.
 - `download`: Enables `TtsEngineBuilder::auto_download`, `auto_download_with`, `DownloadOptions`, OS root CAs, and SHA-256 verification via `ureq` + `sha2`.
 - `playback`: Enables `AudioPlayer`, `TtsEngine::speak_blocking`, and `TtsEngine::speak_to` via `rodio` (requires ALSA dev headers on Linux).

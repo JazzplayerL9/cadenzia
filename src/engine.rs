@@ -1076,10 +1076,18 @@ fn run_live_command_loop(
     let mut text_buf = TextStreamBuffer::new();
     let mut next_index = 0_usize;
 
-    while let Ok(cmd) = cmd_rx.recv() {
+    // `recv_timeout`, not `recv`, so the cancel flag is checked regularly: dropping the
+    // `LiveStreamReader` sets it, and a thread blocked in `recv()` would never see it (it would
+    // wait forever, holding an `Arc<TtsEngine>`).
+    loop {
         if cancel.load(Ordering::SeqCst) {
             break;
         }
+        let cmd = match cmd_rx.recv_timeout(std::time::Duration::from_millis(50)) {
+            Ok(cmd) => cmd,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         match cmd {
             LiveCommand::Text(frag) => {
                 for seg in text_buf.push(&frag) {
@@ -1757,5 +1765,34 @@ mod tests {
             .unwrap();
         let err = empty_engine.say("Hello").unwrap_err();
         assert!(matches!(err, CadenziaError::VoiceNotFound(_)));
+    }
+
+    #[test]
+    fn dropping_live_reader_stops_worker_and_releases_engine() {
+        let engine = miri_fast_engine();
+        assert_eq!(Arc::strong_count(&engine), 1);
+
+        let (writer, reader) = engine
+            .live_stream(VoiceParams::new("af_heart"))
+            .unwrap()
+            .split();
+        assert_eq!(Arc::strong_count(&engine), 2);
+
+        // Dropping the reader while keeping the writer alive must stop the worker
+        // and release its `Arc<TtsEngine>` promptly via `recv_timeout`.
+        drop(reader);
+        let mut released = false;
+        for _ in 0..50 {
+            if Arc::strong_count(&engine) == 1 {
+                released = true;
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            released,
+            "worker thread still holds Arc<TtsEngine> after LiveStreamReader drop"
+        );
+        assert!(writer.push_text("late").is_err());
     }
 }

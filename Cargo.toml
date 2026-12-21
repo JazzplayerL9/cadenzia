@@ -1,6 +1,6 @@
 [package]
 name = "cadenzia"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -21,6 +21,9 @@ default = ["backend-ort", "ort-download-binaries", "wav"]
 backend-ort = ["dep:ort"]
 ort-download-binaries = ["backend-ort", "ort/download-binaries", "ort/copy-dylibs", "ort/tls-native"]
 ort-load-dynamic = ["backend-ort", "ort/load-dynamic"]
+# Copy locally provided ONNX Runtime libraries beside the build output, without downloading them
+# (offline builds that ship their own runtime).
+ort-copy-dylibs = ["backend-ort", "ort/copy-dylibs"]
 wav = ["dep:hound"]
 download = ["dep:ureq", "dep:sha2", "dep:dirs"]
 playback = ["dep:rodio"]

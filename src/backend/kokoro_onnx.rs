@@ -286,7 +286,9 @@ impl AcousticBackend for KokoroOnnxBackend {
         let mut session = self
             .session
             .lock()
-            .map_err(|e| CadenziaError::Inference(format!("session mutex poisoned: {e}")))?;
+            // A panic during `session.run` does not corrupt the session's state, so the guard of
+            // a poisoned lock is still usable: recover it rather than failing every later call.
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let outputs = session
             .run(inputs)

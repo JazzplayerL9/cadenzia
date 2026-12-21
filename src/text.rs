@@ -903,9 +903,12 @@ fn try_match_month_day(slice: &str) -> Option<(usize, String)> {
             if next_byte == Some(b':') || is_decimal {
                 continue;
             }
+            // Compared as bytes: the character after the day may be several bytes long ('…',
+            // '–', '→', 'é'), and a `str` slice at byte 2 inside it would panic.
             let already_ordinal = ["st", "nd", "rd", "th"].iter().any(|suf| {
-                after_day.len() >= 2
-                    && after_day[..2].eq_ignore_ascii_case(suf)
+                after_bytes
+                    .get(..2)
+                    .is_some_and(|b| b.eq_ignore_ascii_case(suf.as_bytes()))
                     && after_bytes
                         .get(2)
                         .is_none_or(|b| !b.is_ascii_alphanumeric())
@@ -2092,5 +2095,71 @@ mod tests {
         ellipsis.push("Keep going");
         ellipsis.clear();
         assert!(ellipsis.is_empty());
+    }
+
+    /// A month and day (or any other pattern) followed by a character of several bytes ('…',
+    /// '–', '→', an emoji, 'é') is normalized, never a panic: the ordinal check once sliced the
+    /// text at byte 2, inside such a character.
+    #[test]
+    fn a_character_of_several_bytes_after_a_date_or_any_pattern_never_panics() {
+        let norm = DefaultNormalizer::new();
+        assert_eq!(
+            norm.normalize("Calibration due Dec 31..."),
+            "Calibration due December 31st…"
+        );
+        assert_eq!(
+            norm.normalize("Run window Jun 1–5"),
+            "Run window June 1st—5"
+        );
+        assert_eq!(norm.normalize("May 3→"), "May 3rd→");
+        assert_eq!(norm.normalize("Dec 2nd…"), "December 2nd…");
+        let heads = [
+            "Dec 31",
+            "Jun 1",
+            "May 3",
+            "Dec. 2",
+            "Dec 2nd",
+            "12:30",
+            "9:00 AM",
+            "5 km",
+            "3-5",
+            "50%",
+            "a & b",
+            "e.g",
+            "i.e.",
+            "10 kHz",
+            "$5",
+            "1st",
+            "2026-12-02",
+            "12/02/2026",
+            "3.5 V",
+            "5V",
+            "10mA",
+            "1,000",
+            "-3",
+            "http://a.b",
+            "a@b.c",
+            "**b**",
+            "`c`",
+            "[p](q)",
+            "...",
+            "--",
+            "1/2",
+            "10 °C",
+            "5 µs",
+            "A1_B1",
+        ];
+        let tails = ["…", "–", "→", "😀", "é", "µ", "°", "—", "’", "...", "--"];
+        let mut panicked = Vec::new();
+        for h in heads {
+            for t in tails {
+                for s in [format!("{h}{t}"), format!("{h} {t}")] {
+                    if std::panic::catch_unwind(|| norm.normalize(&s)).is_err() {
+                        panicked.push(s);
+                    }
+                }
+            }
+        }
+        assert_eq!(panicked, Vec::<String>::new());
     }
 }
