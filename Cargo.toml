@@ -1,8 +1,8 @@
 [package]
 name = "cadenzia"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "MIT"
 description = "Fast, local, zero-GPL Rust text-to-speech library."
 authors = ["Zach Jones <jazzplayerl9@gmail.com>"]
@@ -32,7 +32,7 @@ cli = ["download"]
 [dependencies]
 thiserror = "2"
 misaki-rs = { version = "0.11", default-features = false }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "api-31"], optional = true }
 hound = { version = "3.5", optional = true }
 ureq = { version = "3", features = ["platform-verifier"], optional = true }

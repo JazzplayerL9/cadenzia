@@ -127,7 +127,10 @@ impl VoiceStore {
             let entry = archive
                 .by_index(i)
                 .map_err(|e| CadenziaError::VoiceFormat(format!("zip entry error: {e}")))?;
-            let raw_name = entry.name().to_owned();
+            let raw_name = entry
+                .name()
+                .map_err(|e| CadenziaError::VoiceFormat(format!("invalid zip entry name: {e}")))?
+                .into_owned();
             let Some(stem) = raw_name.strip_suffix(".npy") else {
                 continue;
             };

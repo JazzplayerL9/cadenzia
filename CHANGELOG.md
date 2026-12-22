@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-22
+
+### Security
+- **Upgraded `zip` from `2.x` to `9.x` (`default-features = false`, `features = ["deflate-flate2-zlib-rs"]`):** Resolves all 6 `RUSTSEC-2026-*` advisories (`RUSTSEC-2026-0367`, `0368`, `0369`, `0429`, `0545`, `0548`) and removes `zopfli` (keeping zero `chrono`, `time`, or `jiff` dependencies).
+
+### Changed
+- **MSRV bump (`1.88` -> `1.89`):** Required by `zip 9.x`.
+- **`VoiceStore::from_npz_reader`:** Updated for `zip 9`'s `Result<Cow<'_, str>, ZipError>` entry name API, mapping errors cleanly to `CadenziaError::VoiceFormat`.
+
 ## [0.2.1] - 2026-12-21
 
 ### Added
